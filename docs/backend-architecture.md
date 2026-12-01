@@ -1,8 +1,8 @@
 # 后端架构
 
-版本 v0.10 · 2026-11-26 · 状态：第六轮架构修订 + v1 产品决策 D1–D7 落地（Expo + expo-sqlite + 共享 planner-core；同进程 History/Schedule 服务、schema v2 `watch_records`；修订历史删除与任务回滚；Android-only、无 SQLCipher、关闭自动备份）
+版本 v0.11 · 2026-12-02 · 状态：新增 D8 本地观看用时统计（`StatsService` 只读区间并集；总/本周/本月与分课程；隐藏课程排除）
 
-取代 v0.1（口头方案）。本版按架构评审意见与 2026-11-25/26 已确认的产品决策修订。产品边界以 `product-decisions.md` v1.5 为准，排期细节以 `schedule-spec.md` v0.12 为准，接口细节以 `api-contract.md` Draft v0.21 为准；数据获取与本地数据边界见 `compliance.md` v0.6，前端按钮与接口映射见 `frontend-handoff.md` v0.11。
+取代 v0.1（口头方案）。本版按架构评审意见与 2026-11-25 至 12-02 已确认的产品决策修订。产品边界以 `product-decisions.md` v1.6 为准，排期细节以 `schedule-spec.md` v0.13 为准，接口细节以 `api-contract.md` Draft v0.22 为准；数据获取与本地数据边界见 `compliance.md` v0.6，前端按钮与接口映射见 `frontend-handoff.md` v0.12。
 
 ## 1. 总体结论
 
@@ -13,7 +13,7 @@
 - 排期算法是**纯函数**，无 IO、无当前时间依赖，由注入的 `Clock` 提供“今天”；唯一实现位于共享包 `planner-core/`，由 M0 CLI、后端与 Expo 共用。
 - Expo Go 仅用于开发调试；正式 Android 构建走 EAS 云构建，Expo Go 不作为发布产物或数据安全边界。
 - 计划版本不可变，任务（task）是唯一执行权威；不建 `plan_segments` 表。
-- API 契约目前是 **Draft v0.21**，在排期规约评审通过前不宣布冻结；契约中的路径、方法和 DTO 是逻辑操作边界，不是 v1 的网络调用。
+- API 契约目前是 **Draft v0.22**，在排期规约评审通过前不宣布冻结；契约中的路径、方法和 DTO 是逻辑操作边界，不是 v1 的网络调用。
 - 独立服务、云同步、完整事件溯源均推迟到 v3 之后再评估。
 - v1 每个课程独立排期，排期模式三选一；不支持“每日集数 + 每日分钟”双硬约束，也不做跨课程硬上限。全库合计只通过 `globalDailyMinutesWarning` 产生软警告，不阻断写入、不自动跨课程调度。若未来拿到需要服务端密钥的 B 站官方接口，再增加受限后端代理。
 - v1 客户端仅 Android；iOS 不属于 v1 交付。数据库不使用 SQLCipher/整库加密，依赖 Android 应用沙箱与系统文件级加密；`allowBackup=false`，只支持显式明文导出/导入。
@@ -42,7 +42,7 @@
 | 是否需要完整事件溯源 | 部分接受，保留快照 + 追加事件，不做完整重建；统计改名 | 本文 §6；schedule-spec §13 |
 | 收藏夹归一化边界 | 接受，收藏夹是容器，逐课程展开，预览后创建 | 本文 §9 |
 | 本地 HTTP 非必需 | 接受，v1 使用 Expo RN/TS 同进程直接 `import`；HTTP 仅作为未来服务化接缝 | 本文 §3 |
-| API 不能称冻结 | 接受，降级为 Draft v0.21，补版本、幂等、预览 token | `api-contract.md` |
+| API 不能称冻结 | 接受，降级为 Draft v0.22，补版本、幂等、预览 token | `api-contract.md` |
 | 错误与警告分离 | 接受，warnings 进 data；v1 不产生 HTTP 错误，未来适配器映射 200 | schedule-spec §12 |
 | 测试不变量不足 | 接受，扩展为 I1–I16 + 黄金用例 | schedule-spec §14 |
 
@@ -69,7 +69,7 @@
 1. **“超长集单独占一天”**：集数模式下不单独拆天。每天 N 集是严格语义，超长只告警；需要单集独占一天时把 N 设为 1。这样规则可预测，不会出现隐式策略。
 2. **“每天最多只跨一集的边界”**：解释为“一天结束时最多只有一集未看完”，允许一天内完整看完多集。否则会浪费剩余预算，且对短集不公平。
 
-2026-11-25/26 已确认的 v1 产品决策（D1–D7）在本版的落点：
+2026-11-25 至 12-02 已确认的 v1 产品决策（D1–D8）在本版的落点：
 
 | 决策 | 后端影响 |
 |---|---|
@@ -80,6 +80,7 @@
 | D5 Expo + expo-sqlite + 共享 planner-core | Expo Go 仅开发调试，正式构建走 EAS；`expo-sqlite` 同步 API 适配 `SqliteDriver`；`planner-core` 为 M0 CLI、后端与 Expo 唯一排期实现；业务层不得直接 import 驱动包 |
 | D6 显式加餐与移动（调整日期） | 新增 `ScheduleService`：仅 active `daily_episodes`；`previewExtra/previewMove/apply` 同步调用；`changeId` 10 分钟一次性 + `courses.version`；加餐 `1..50` 只叠加首日一次性容量，移动重铺目标日后的 pending；加餐由用户预览并确认，移动由长按选中后点“移到这里”直接触发且内部串联 `previewMove` + `apply`；done/skipped/superseded 冻结；D7 历史删除仅在任务仍 done 时恢复 pending，超集数只 warning |
 | D7 可编辑历史与整集基线 | schema v2 `watch_records` + `HistoryService`；任务完成自动写 task 记录，manual 只整集补记；改期只改历史行，所有来源记录均可删；删除始终移除记录并置 stale，仅任务当前仍 done 时恢复 pending，其他状态/manual 只删历史；Planner 仅从 manual 完整 `[0,duration)` 派生 `watchedCompletely`，重排跳过并允许无替代映射 |
+| D8 本地观看用时统计 | 新增只读 `StatsService`：仅读 `watch_records`，按集裁剪并对同课程同集区间做并集；输出全部/本周/本月及分课程整数秒；本周周一到周日、本月自然月；排除软删除课程；不混入计划分钟、`positionSec` 或 B 站历史 |
 
 ## 3. 架构图
 
@@ -133,7 +134,7 @@
 - `TaskService`：完成、跳过、`defer`、顺序缺口只读检测 `getSequenceGap` 与显式 `restoreSequenceGap`（当前已实现）；`catchUpOverdue` 只在显式维护入口调用（App 启动/进入学习页跨日/前后台跨日/手动刷新今日/complete-defer 后 best-effort），普通读取和普通刷新不触发，结果含必填 `skippedPlans`，实际改期时每个受影响课程版本恰好 +1 一次；`progress`/`reopen` 为未来契约，当前 backend/UI 未实现；v1 不提供即时 move。完成时在同一事务写 `watch_records` task 记录；按日聚合并计算本地超载与全库软警告，读取 `globalDailyMinutesWarning`，但不据此阻断操作。顺序缺口只提示，不自动重排；显式修复只移动单个 pending 并重铺队列。
 - `HistoryService`：`get/addManual/updateDate/removeRecord`；月度历史查询、整集补记、改期与任意来源删除；删除始终移除记录、递增课程版本并按需标 stale，删除 task 记录只有关联任务当前仍为 `done` 时才恢复为 pending 并清空完成字段；pending/skipped/superseded/缺失任务与 manual 均只删历史并返回 `taskRestored=false`。改期不碰 tasks，删除不自动重排。
 - `ScheduleService`：`previewExtra/previewMove/apply`；active `daily_episodes` 的显式日期例外，预览/apply 共用一次性 `changeId` 与课程版本校验，只重铺 pending。
-- `StatsService`：按区间并集计算进度，不做“专注时长”推断；整集已看基线默认单独展示，不混入 App 内完成任务统计。
+- `StatsService`：只读 `watch_records`，按 `[start_sec,end_sec)` 裁剪后对同课程同集区间做并集，输出全部、本周、本月及分课程观看用时；本周周一到周日、本月自然月；软删除课程排除；不做“专注时长”推断，也不混入任务计划分钟、`positionSec` 或 B 站个人历史。
 - `BackupService`：导出、校验、事务导入。
 
 ### 4.3 Domain
@@ -198,7 +199,7 @@
 
 ## 7. API 面
 
-Draft v0.21，详见 `api-contract.md`。端点名称沿用 HTTP 风格以便表达和未来适配，但 v1 中它们是**逻辑操作边界**，不是实际网络调用。逻辑分组：
+Draft v0.22，详见 `api-contract.md`。端点名称沿用 HTTP 风格以便表达和未来适配，但 v1 中它们是**逻辑操作边界**，不是实际网络调用。逻辑分组：
 
 - 健康与配置：`GET /health`、`GET/PATCH /settings`
 - 解析：`POST /resolve`、`POST /sources/expand`
@@ -211,7 +212,7 @@ Draft v0.21，详见 `api-contract.md`。端点名称沿用 HTTP 风格以便表
 - 执行：`GET /day/{date}`、`GET /calendar`、`PATCH /tasks/{id}`
 - 进程内顺序缺口：`CourseDetail.sequenceGap`（只读）与 `backend.tasks.restoreSequenceGap(taskId, expectedVersion)`（显式修复，无自动 apply）
 - 进程内自动顺延：`backend.tasks.catchUpOverdue()`（仅显式维护入口，非 HTTP 写接口；普通读取只读）
-- 统计与数据：`GET /stats/summary`、`GET /export`、`POST /import`（`dryRun=true` 预览，`changeId` 确认后应用）
+- 统计与数据：v1 同进程 `backend.stats.get()`（只读观看用时）；`GET /stats/summary`、`GET /export`、`POST /import`（`dryRun=true` 预览，`changeId` 确认后应用）属于未来/未完整实现的目标契约
 
 约定：
 
@@ -375,7 +376,7 @@ v1 的收藏夹入口只接受公开收藏夹；私有收藏夹直接进入手�
 - `ScheduleService` 的 `previewExtra/previewMove/apply`；加餐一次性容量、移动目标日桶/后续重铺、`EXTRA_TARGET_MOVED_TO_WORKDAY`/`SOURCE_DAY_UNDERFILLED`/超集数 warning。
 - 整集已看基线：manual 完整记录派生 `watchedCompletely`，重排跳过且允许无替代映射；新增 manual 或删除任一记录置 stale，删除 task 记录仅当任务仍 done 时在事务内恢复 pending；均不自动重排，用户重新预览/apply 后生效。
 - move 返回源日/目标日 totals 与本地/全局软警告；超载不阻断。
-- 统计、明文导出/导入；导出前前端提示“备份未加密，请自行保管”。
+- 观看用时统计已由 `StatsService` 交付；明文导出/导入仍待后续，导出前前端提示“备份未加密，请自行保管”。
 
 验收：重排本身不改变 done/skipped；可排积压全部接管；blocked 任务保留；重排后当天完成记录仍可见；重复 apply 不产生重复任务；加餐/移动只改 pending 且仅日期实际变化的任务版本递增并写事件；所有历史记录可删，删除 task 记录仅当关联任务仍 done 时原子恢复 pending，否则只删历史并返回 false；删除 manual 后重排可恢复该集。
 
@@ -397,7 +398,7 @@ v1 的收藏夹入口只接受公开收藏夹；私有收藏夹直接进入手�
 - 登录、Cookie/凭据保存、私有收藏夹自动导入。
 - SQLCipher/整库加密、加密备份、Android 自动备份或跨设备恢复。
 - 付费课程/大会员内容绕过。
-- 精确学习时长统计与专注度推断。
+- 精确专注时长、学习效率评分与基于前后台生命周期的计时统计；D8 的观看记录覆盖时长不属于此列。
 - 通用排课优化器、跨课程全局最优或跨课程自动重排。
 
 ## 16. 主要风险

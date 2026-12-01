@@ -1,8 +1,8 @@
 # v1 产品决策记录
 
-版本 v1.5 · 2026-11-26 · 状态：已确认（修订 D7：所有历史记录可删；删除始终移除记录并置 stale，只有关联任务当前仍为 `done` 时才恢复 `pending`；D1–D6 结论不变）
+版本 v1.6 · 2026-12-02 · 状态：已确认（新增 D8 本地观看用时统计；D1–D7 结论不变）
 
-本文件记录已确认的 v1 产品取舍。排期算法细节以 `schedule-spec.md` v0.12 为准，接口细节以 `api-contract.md` Draft v0.21 为准；其余文档中的产品边界不得与本文件冲突。若后续要改变 D1–D7 中任一结论，必须单独形成新决策并同步修改所有受影响文档，不能在实现阶段临时解释。
+本文件记录已确认的 v1 产品取舍。排期算法细节以 `schedule-spec.md` v0.13 为准，接口细节以 `api-contract.md` Draft v0.22 为准；其余文档中的产品边界不得与本文件冲突。若后续要改变 D1–D8 中任一结论，必须单独形成新决策并同步修改所有受影响文档，不能在实现阶段临时解释。
 
 ## 1. 决策摘要
 
@@ -15,6 +15,7 @@
 | D5 | Expo + expo-sqlite + 共享 planner-core | 客户端采用 Expo（React Native）；SQLite 使用 expo-sqlite；`planner-core` 是 M0 CLI、后端、Expo 共用的唯一排期算法来源；Expo Go 仅开发调试，正式发布走 EAS |
 | D6 | 显式加餐与移动（调整日期） | 仅 active `daily_episodes` 计划；加餐 `1..50` 集只为今天/下一工作日增加一次性容量，不改变 `dailyEpisodes` 基准；移动只调整 `pending` 任务日期，目标日允许超过基准，目标日之后的 pending 按基准重铺；加餐须“预览 → 用户确认 → apply”，移动由长按选中后点“移到这里”直接触发，前端内部执行 `previewMove` + `apply`，不展示移动预览/确认层；两者均受 `changeId`、课程版本和并发锁约束；`done`/`skipped`/`superseded` 冻结；D7 删除历史是独立修正路径，仅任务当前仍 `done` 时恢复 pending；系统不得自动触发加餐或移动；逾期任务的自动顺延只允许由显式维护入口触发，见 7.1 |
 | D7 | 可编辑历史与整集已看基线 | `watch_records` 保存任务完成记录与手动整集补记，内部 `source` 仍区分 `task`/`manual`，但界面不显示来源；历史按上海日期展示、可修改观看日期，所有记录均可删除。删除始终移除记录并递增课程版本/置 stale；task 记录仅在关联任务当前仍为 `done` 时恢复为 pending，任务为 pending/skipped/superseded、任务缺失或记录为 manual 时只删历史并返回 `taskRestored=false`。只有 `manual` 且覆盖完整 `[0,duration)` 的记录作为“整集已看”基线，重排时跳过该集；新增/删除记录不自动重排，用户需重新预览/apply；未来 `reopen` 是独立契约且当前未实现；不读取或自动导入 B 站个人观看历史 |
+| D8 | 本地观看用时统计 | 统计只读本地 `watch_records`，不混入任务计划分钟、`positionSec` 或 B 站个人历史；每条记录按 `[start_sec,end_sec)` 裁剪到集时长，同一课程同一集的区间做并集去重。统计全部课程与单门课程的累计、本周、本月用时；本周为上海时区周一至周日，本月为自然月；隐藏课程完全排除，可见但无记录的课程返回 0。该数字是观看记录覆盖时长，不是精确专注时长 |
 
 ## 2. D1：集数硬、时间软
 
@@ -251,9 +252,31 @@
 - 用户可以在 App 外看过整集后先补记，再生成/重排计划，避免从第 1 集或第 0 秒重复安排；代价是必须手动维护，且整集基线可能与 App 内完成率不一致，v1 选择分开表达。
 - 删除 task 记录可用于修正误触“看完了”：仅当任务当前仍为 `done` 时恢复 pending 并清空完成字段，随后重新预览/apply 才会重新排期；若任务已为 pending（例如未来 reopen 已执行）或其他非 done 状态，则只删历史并返回 false。删除 manual 补记则用于撤回“整集已看”声明，使该集可在重排时恢复。
 - 修改历史日期只影响“何时看过”的展示，不改变任务排期；新增 manual 或删除任一记录会触发课程版本与可能的 `plan_stale`，真正改变排期仍需用户重新预览/应用。
-- 部分观看位置、跨课程共享进度和“已看基线是否计入统计”仍不在 v1 已确认范围内；不得用 `positionSec` 或任务完成记录自动升级为整集基线。
+- 部分观看位置、跨课程共享进度和“整集已看基线是否计入完成率/连续天数”仍不在 v1 已确认范围内；观看用时按 D8 独立计算，不得用 `positionSec` 或任务完成记录自动升级为整集基线。
 
-## 9. v1 非目标
+## 9. D8：本地观看用时统计
+
+### 9.1 数据来源与范围
+
+- 统计只读本地 `watch_records`，不读取任务计划分钟、`episode_progress.position_sec`、B 站个人观看历史或远端数据。
+- 每条记录表示 `[start_sec,end_sec)`，先裁剪到所属 `episodes.duration_sec`；空区间、零时长或越界后无有效长度的记录不计。
+- 只统计 `courses.deleted_at IS NULL` 的课程；软删除课程及其记录完全排除。可见但无记录的课程保留并返回 0。
+- 统计是只读操作，不改变数据库，不需要 `expectedVersion` 或幂等键。
+
+### 9.2 聚合规则
+
+- 同一 `(courseId,episodeId)` 的观看区间必须做并集；重叠的 `task`/`manual` 记录或重复记录只计一次，不得逐条相加。
+- 分别计算全部历史、本周、本月三个范围；先按 `watched_on` 过滤，再对各自范围做区间并集，不能把总累计简单切段。
+- 本周固定为上海时区周一至周日，本月为上海时区自然月；日期边界由后端提供，前端不得自行重算。
+- 所有结果以整数秒返回；界面只做格式化展示。
+
+### 9.3 展示与边界
+
+- “统计”页展示全部课程累计、本周、本月，以及每门可见课程的累计、本周、本月。
+- 该数字是“观看记录覆盖时长”，不是精确专注时长；不得据此推断用户实际专注、暂停或倍速行为。
+- 完成率、连续完成天数、计划完成分钟属于另一组目标统计，不得与本地观看用时混用或互相替代。
+
+## 10. v1 非目标
 
 - iOS/iPadOS 客户端、iOS Keychain、iOS 卸载重装或换机恢复。
 - 登录、账号体系、Cookie/凭据保存、私有收藏夹自动导入。
@@ -268,17 +291,18 @@
 - 读取或自动导入 B 站个人观看历史；把 `positionSec` 自动升级为完成或整集基线。
 - 部分观看位置基线、跨课程共享基线，以及把整集已看基线默认计入 App 内完成率/连续天数。
 
-## 10. M1 实施边界
+## 11. M1 实施边界
 
 M1 必须交付：
 
 - D1：`daily_episodes` 参数校验（`dailyMinutes=null`）、整集装载且不拆集、满 N 集停止、当天已 `done` 集按 `scheduled_date` 去重占用当日额度（`skipped` 不占）、`LONG_EPISODE`、日期查询的 `DAILY_EPISODE_OVERLOAD` 派生；正常生成不超集数。
-- D2：分钟模式的精确秒预算；`DAILY_OVERLOAD` 按 `(courseId, planId)` 分组；`globalDailyMinutesWarning` 设置（默认 480、60..1440、`null` 关闭）；`GET /day` 的本地与全局警告；`GET /calendar` 的 `globalOverloaded`。move 相关响应已接入；`api-contract.md` Draft v0.21 已覆盖该边界，待评审通过后再冻结。
-- D3：仅 Android 构建；无登录/Cookie；不接 SQLCipher；`allowBackup=false`；不做自动备份、iOS 或换机恢复。显式明文导出/导入及导出前提示在 M2 随数据链路交付；M1 前完成契约与平台配置评审，当前 API 仍为 Draft v0.21，评审通过后才冻结。
+- D2：分钟模式的精确秒预算；`DAILY_OVERLOAD` 按 `(courseId, planId)` 分组；`globalDailyMinutesWarning` 设置（默认 480、60..1440、`null` 关闭）；`GET /day` 的本地与全局警告；`GET /calendar` 的 `globalOverloaded`。move 相关响应已接入；`api-contract.md` Draft v0.22 已覆盖该边界，待评审通过后再冻结。
+- D3：仅 Android 构建；无登录/Cookie；不接 SQLCipher；`allowBackup=false`；不做自动备份、iOS 或换机恢复。显式明文导出/导入及导出前提示在 M2 随数据链路交付；M1 前完成契约与平台配置评审，当前 API 仍为 Draft v0.22，评审通过后才冻结。
 - D4/D5：Expo（RN + TS）同进程骨架；前端直接 import 后端 service；不启动 HTTP 服务、不做本地鉴权；SQLite 访问经 `SqliteDriver` 端口，适配 expo-sqlite 同步 API；`planner-core` 作为唯一排期实现被 CLI、后端与 Expo 共用。
 - D5 发布链路：Expo Go 用于扫码调试；M1 至少产出可安装的 EAS 云构建 APK，并在正式构建上复核 `allowBackup=false`、深链和 SQLite 行为。Expo Go 不作验收交付物。
 - D6：active `daily_episodes` 的加餐预览/apply 与移动内部 `previewMove`/`apply`、`changeId` + 课程版本并发校验、`done`/`skipped`/`superseded` 冻结；D7 历史删除仅在任务仍 done 时恢复 pending，目标日超基准与源日欠载 warning；前后端共享同一 `planner-core` 排期结果，不得在前端另算日期。
 - D7：schema v2 `watch_records`、历史月度查询/改期/删除/整集补记、`watchedCompletely` 整集基线跳过、删除后 `plan_stale` 提示；所有来源记录可删，删除始终移除记录并置 stale，只有关联任务当前仍 done 时才恢复 pending；pending/skipped/superseded/缺失任务/manual 均返回 `taskRestored=false`。`INVALID_TASK_STATE` 不适用于 `removeRecord`；`removeRecord` 对任意 task 状态均可删，关联任务非 done 为 `taskRestored=false`，只有 `VERSION_CONFLICT` 才零写入；部分位置基线不计入。
+- D8：只读 `backend.stats.get()`；按可见课程 `watch_records` 的区间并集输出全部、本周、本月及分课程用时；本周为周一至周日，本月为自然月；隐藏课程排除；不混入计划分钟、`positionSec` 或 B 站个人历史。
 
 M1 不实现：
 
@@ -288,23 +312,24 @@ M1 不实现：
 - 独立后端进程或 HTTP 必选链路。
 - 裸 RN + op-sqlite 或第二套排期实现。
 - 自动加餐/自动移动、B 站观看历史自动导入、部分位置基线或跨课程共享基线。
+- 完成率、连续完成天数、待完成分钟等目标统计；当前只交付 D8 的观看用时。
 
-## 11. 变更控制
+## 12. 变更控制
 
-- D1–D7 已确认，不再列入各文档的“待决策”。
-- 任何改变主约束、超载判定、全局阈值语义、平台范围、加密或备份策略、客户端栈（Expo）、SQLite 驱动（expo-sqlite）、`planner-core` 共享边界、同进程边界、加餐/移动例外或整集已看基线口径的提案，都必须先更新本文件并升版本，再同步 `schedule-spec.md`、`api-contract.md`、`backend-architecture.md`、`frontend-handoff.md` 与 `compliance.md`。
+- D1–D8 已确认，不再列入各文档的“待决策”。
+- 任何改变主约束、超载判定、全局阈值语义、平台范围、加密或备份策略、客户端栈（Expo）、SQLite 驱动（expo-sqlite）、`planner-core` 共享边界、同进程边界、加餐/移动例外、整集已看基线口径或观看用时统计口径的提案，都必须先更新本文件并升版本，再同步 `schedule-spec.md`、`api-contract.md`、`backend-architecture.md`、`frontend-handoff.md` 与 `compliance.md`。
 - 不得用实现细节倒推产品语义；文档冲突时，先修正文档，再实现。
 
-## 12. 配套版本
+## 13. 配套版本
 
 | 文档 | 版本 |
 |---|---|
-| `product-decisions.md` | v1.5 |
-| `schedule-spec.md` | v0.12 |
-| `api-contract.md` | Draft v0.21 |
-| `backend-architecture.md` | v0.10 |
-| `frontend-handoff.md` | v0.11 |
+| `product-decisions.md` | v1.6 |
+| `schedule-spec.md` | v0.13 |
+| `api-contract.md` | Draft v0.22 |
+| `backend-architecture.md` | v0.11 |
+| `frontend-handoff.md` | v0.12 |
 | `compliance.md` | v0.6 |
-| `requirements-backlog.md` | v0.3 |
+| `requirements-backlog.md` | v0.4 |
 
-未进入正式决策的新需求记录在 `requirements-backlog.md`；当前包含 R1 后续待确认项（部分位置、批量补记与统计口径）和 R2（多课程课程库/选择）。
+未进入正式决策的新需求记录在 `requirements-backlog.md`；当前包含 R1 后续待确认项（部分位置、批量补记与整集基线是否计入完成率）和 R2（多课程课程库/选择）。观看用时口径已由 D8 固定。

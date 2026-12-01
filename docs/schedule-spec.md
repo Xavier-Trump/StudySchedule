@@ -1,8 +1,8 @@
 # 排期与重排规约
 
-版本 v0.12 · 2026-11-26 · 状态：评审候选（修订 D7 历史删除语义：所有记录可删；删除始终移除历史并标 stale，只有关联任务当前仍为 `done` 时才恢复 `pending`；D1–D6 结论不变）
+版本 v0.13 · 2026-12-02 · 状态：评审候选（新增 D8 本地观看用时统计；D1–D7 结论不变）
 
-本文件是 v1 后端的规范性文档，优先级高于架构概览。产品边界以 `product-decisions.md` v1.5 为准；`backend-architecture.md` v0.10 描述结构，`api-contract.md` Draft v0.21 描述接口。若排期表述与已确认产品决策冲突，以 `product-decisions.md` 为准并回改本文件。
+本文件是 v1 后端的规范性文档，优先级高于架构概览。产品边界以 `product-decisions.md` v1.6 为准；`backend-architecture.md` v0.11 描述结构，`api-contract.md` Draft v0.22 描述接口。若排期表述与已确认产品决策冲突，以 `product-decisions.md` 为准并回改本文件。
 
 ## 0. 一句话结论
 
@@ -21,7 +21,7 @@
 - **ScheduledDate**：当前实际执行日期。加餐、移动（调整日期）、`defer` 和自动顺延 `catchUpOverdue` 都会修改它；它们都会重铺 active plan 的 pending 队列日期，但语义不同。
 - **PositionSec**：某集“续播位置”，单调递增，仅用于回到 B 站续播，不代表完成。
 - **Extra（加餐）**：用户显式给今天/下一工作日增加一次性 pending 容量的日期动作，不改变 `dailyEpisodes` 基准。
-- **Move（调整日期）**：用户长按 pending 任务卡片约 350ms 选中它，再在目标日期卡上点“移到这里”，直接 apply 把一个 pending 任务移到另一个工作日，并重铺目标日之后的 pending；不是终端 `skip`、`defer` 或重新排期。点按卡片不会触发移动；App 0.1.0 不提供手势移动、滑动框或移动确认层，`move` 后端契约本身不变。
+- **Move（调整日期）**：用户长按 pending 任务卡片约 350ms 选中它，再在目标日期卡上点“移到这里”，直接 apply 把一个 pending 任务移到另一个工作日，并重铺目标日之后的 pending；不是终端 `skip`、`defer` 或重新排期。点按卡片不会触发移动；App 0.1.1 不提供手势移动、滑动框或移动确认层，`move` 后端契约本身不变。
 - **WatchRecord（历史记录）**：`watch_records` 中的一条观看记录，来源为 `task`（完成任务自动写入）或 `manual`（用户手动整集补记）。
 - **Workday**：从开始日期起，排除每周休息日与 `skipDates` 后的日期。
 - **Overdue**：任务日期晚于截止日期，只出现在不可行预览中。
@@ -944,13 +944,25 @@ schedule 和历史服务的细分条件通过 `VALIDATION_FAILED.details.reason`
 
 ## 13. 统计口径
 
+### 13.1 本地观看用时（App 0.1.1 已实现）
+
+- 只读 `watch_records`；不混入任务 `planned_minutes`、`episode_progress.position_sec`、B 站个人观看历史或远端数据。
+- 每条记录按 `[start_sec,end_sec)` 处理，并裁剪到所属 `episodes.duration_sec`；空区间、零时长或越界后无有效长度的记录不计。
+- 同一 `(courseId,episodeId)` 的观看区间分别对累计、本周、本月做并集；重叠的 `task`/`manual` 或重复记录只计一次。
+- 本周为上海时区周一至周日，本月为自然月；三个范围分别按 `watched_on` 过滤后再做并集，不是把总累计简单切分。
+- 仅统计未软删除课程；隐藏课程及其记录完全排除。可见但无记录的课程保留并返回 0。
+- 输出整数秒；界面可格式化为 `h:mm:ss`，但不得称“精确专注时长”或据此推断专注度。
+- 这是 D8 的独立统计口径；下面的“已完成视频秒数”“完成率”“连续天数”等是目标完成度统计，当前未全部实现，不得与本口径混用。
+
+### 13.2 目标完成度与计划统计（未全部实现）
+
 - **已完成视频秒数**：所有 `done` 任务区间的并集长度，按集裁剪到 `duration_sec`；跨计划合并，避免重复。
 - **已完成计划分钟**：已完成任务 `planned_minutes` 的固定快照之和，不称“专注时长”。历史完成分钟不因后来修改倍速/笔记系数而重算；按当前参数换算的估值必须另起字段名。
 - **完成率**：`done` 任务数 /（`done` + 所有非 superseded `pending`）；分母为 0 时返回 0。`skipped`、`superseded` 不计入分母，单独展示。
 - **连续天数**：某日存在任务且没有未解决 pending 时视为完成日；无任务日与休息日不中断；今天尚未完成不立即中断。
 - **课程进度**：所有集已完成视频秒数之和 / 所有集时长之和；不可用集保留在分母。
 - **剩余分钟**：所有非 superseded pending（含 blocked）的预计分钟之和。
-- **历史记录时长**：`watch_records.durationSec = end_sec - start_sec`；任务记录是任务实际区间，manual 是整集区间。它只是观看记录长度，不是“精确专注时长”；不得把同一任务记录与整集补记重复相加为学习时长。
+- **历史记录时长**：单条 `watch_records.durationSec = end_sec - start_sec`；任务记录是任务实际区间，manual 是整集区间。单条长度不是“精确专注时长”；统计页必须按同课程同集区间并集计算，不得把任务记录与整集补记逐条相加。
 - **整集已看基线**：默认单独展示“已看基线 N 集”，不计入 App 内完成任务数/完成率/连续天数；是否纳入统计仍待确认（见 R1）。
 
 ## 14. 测试矩阵
@@ -984,6 +996,7 @@ schedule 和历史服务的细分条件通过 `VALIDATION_FAILED.details.reason`
 - schedule 的 `changedTaskIds` 只包含日期实际变化的任务，`affectedTaskCount` 等于实际改期任务数；日期未变的 pending 不更新 `version`/`updated_at`、不写事件；`changedTaskIds` 为空时 apply 成功但零写入、课程版本不变；重复 apply 同一 `changeId` 返回 `PREVIEW_EXPIRED`。
 - 历史范围 62 天成功、63 天和倒序拒绝；空日期返回 `entries=[]`；软删除课程默认不出现。
 - 手动补记只接受整集、可用、非零时长、日期 `2000-01-01..上海今天`；重复完整记录返回已有记录且不递增课程版本；task 完整记录也可能被幂等返回。
+- 观看用时统计：空库日期边界正确；跨越历史/本周/本月的记录分别汇总；同集重叠 task/manual 区间并集去重并裁剪集时长；零记录课程保留、隐藏课程排除；排序稳定；调用前后 `watch_records`/`tasks`/`courses` 不变。
 - 新增 manual 或删除任一记录递增课程版本并在 active plan 下置 `plan_stale=1`；`updateDate` 只改历史行，不递增课程版本、不改任务、不改 `plan_stale`。删除 task 记录时，只有关联任务当前仍为 `done` 才在同事务恢复 pending、清空完成字段、任务 `version + 1` 并返回 `taskRestored=true`；manual 删除返回 `taskRestored=false`，不修改任务。
 - `INVALID_TASK_STATE` 不适用于 `removeRecord`；`removeRecord` 对任意 task 状态均可删除，关联任务非 `done` 返回 `taskRestored=false`，只有 `VERSION_CONFLICT` 才零写入。删除 task 记录时：关联任务为 `pending`/`skipped`/`superseded` 返回 `{removed:true,taskRestored:false}` 且不改任务；任务不存在也仍删除记录；已归档计划中的 done 任务恢复返回 `taskRestored=true`。所有成功路径都在同一事务内递增课程版本并置 active plan stale，且不自动重排。
 - 只有 `source=manual` 且精确覆盖 `[0,duration)` 的记录派生 `watchedCompletely`；task 完成记录、部分区间、`position_sec` 均不得触发整集跳过。
@@ -1081,4 +1094,4 @@ schedule 和历史服务的细分条件通过 `VALIDATION_FAILED.details.reason`
 5. 部分观看位置（“看到第 X 秒”）是否升级为基线、如何与整集基线并存；当前不支持，只能整集补记或重新选择 `split_at_position`。
 6. 整集已看基线是否计入完成率、连续天数或学习分钟；当前建议独立展示，不计入 App 内完成统计。
 
-D1–D3（集数硬/时间软、每课程预算与全局软警告、Android-only 与暂不加密）、D4（React Native + TypeScript + 同进程后端）、D5（Expo + expo-sqlite + 共享 planner-core）、D6（显式加餐/移动（调整日期））与 D7（可编辑历史/整集已看基线）已确认，不再属于待确认项；D4/D5 仅改变实现方式，不改变本规约的排期算法或 D1–D3 语义。详见 `product-decisions.md` v1.5。
+D1–D3（集数硬/时间软、每课程预算与全局软警告、Android-only 与暂不加密）、D4（React Native + TypeScript + 同进程后端）、D5（Expo + expo-sqlite + 共享 planner-core）、D6（显式加餐/移动（调整日期））、D7（可编辑历史/整集已看基线）与 D8（本地观看用时统计）已确认，不再属于待确认项；D4/D5 仅改变实现方式，不改变本规约的排期算法或 D1–D3 语义。详见 `product-decisions.md` v1.6。

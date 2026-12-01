@@ -1,10 +1,10 @@
 # API 契约
 
-版本 Draft v0.21 · 2026-11-26 · 状态：未冻结（v1 产品决策 D1–D7 落地；修订 History 删除语义：所有记录可删，删除始终移除记录并标 stale，只有关联任务当前仍为 `done` 时才恢复 `pending`）
+版本 Draft v0.22 · 2026-12-02 · 状态：未冻结（新增 D8 本地观看用时统计；D1–D7 边界不变）
 
 本契约使用 `/api` 作为逻辑路径前缀，DTO 使用 JSON 等价结构、UTF-8。时间点为 ISO 8601（`+08:00`），日期为 `YYYY-MM-DD`（`Asia/Shanghai`），时长为整数秒。
 
-产品边界以 `product-decisions.md` v1.5 为准，排期语义以 `schedule-spec.md` v0.12 为准；本文件只定义边界。v1 客户端为 Expo（React Native）+ TypeScript，仅 Android；SQLite 使用 expo-sqlite，排期由共享 `planner-core` 实现；前端直接调用 TypeScript 后端服务，不通过本地 HTTP。iOS 不在本契约的交付范围。
+产品边界以 `product-decisions.md` v1.6 为准，排期语义以 `schedule-spec.md` v0.13 为准；本文件只定义边界。v1 客户端为 Expo（React Native）+ TypeScript，仅 Android；SQLite 使用 expo-sqlite，排期由共享 `planner-core` 实现；前端直接调用 TypeScript 后端服务，不通过本地 HTTP。iOS 不在本契约的交付范围。
 
 ## 1. 通用约定
 
@@ -566,7 +566,7 @@ type ScheduleApplyDTO = {
 `GET /health`
 
 ```json
-{ "ok": true, "data": { "version": "0.1.0", "dbOk": true, "bilibiliReachable": true } }
+{ "ok": true, "data": { "version": "0.1.1", "dbOk": true, "bilibiliReachable": true } }
 ```
 
 `GET /settings`、`PATCH /settings`
@@ -1058,9 +1058,9 @@ v1 设置中没有登录态、Cookie 或账号凭据字段；前端不要把“�
 - 只支持整集补记；不可用/零时长/异课程集返回 `VALIDATION_FAILED`（`reason="EPISODE_NOT_FOUND"`/`"EPISODE_UNAVAILABLE"`）。
 - `courseId` 可为历史补记课程下拉选中的任意本地课程，不限于主计划页当前编辑的课程；`episodeId` 必须属于该课程。
 - `watchedOn` 最早 `2000-01-01`，最晚上海今天；日期非法/越界返回 `VALIDATION_FAILED`。
-- 同集已有完整记录时返回已有记录（可能是 `task` 记录），不新增、不改日期、不递增课程版本。当前 App 0.1.0 未区分新建与幂等命中，仍显示“已补记”；后续（未实现）才要求提示“已存在整集记录”，不要重复展示为新增。
+- 同集已有完整记录时返回已有记录（可能是 `task` 记录），不新增、不改日期、不递增课程版本。当前 App 0.1.1 未区分新建与幂等命中，仍显示“已补记”；后续（未实现）才要求提示“已存在整集记录”，不要重复展示为新增。
 - 真正新增 manual 后课程 `version + 1`，有 active plan 时 `plan_stale=1`；写接口本身（同进程 `addManual`）不修改 tasks/plans。
-- App 0.1.0 在 `addManual` 成功后，若该课程存在 active plan，立即调用 `plans.replanWithActiveSettings(courseId)`（内部按生效参数 preview + apply），使今日及以后任务跳过已看集；自动重排失败时保留历史记录，提示用户回到学习计划手动重新排期。
+- App 0.1.1 在 `addManual` 成功后，若该课程存在 active plan，立即调用 `plans.replanWithActiveSettings(courseId)`（内部按生效参数 preview + apply），使今日及以后任务跳过已看集；自动重排失败时保留历史记录，提示用户回到学习计划手动重新排期。
 
 `backend.plans.replanWithActiveSettings(courseId)`
 
@@ -1438,6 +1438,43 @@ type CatchUpOverdueResultDTO = {
 
 ### 4.10 统计与数据
 
+#### 4.10.1 本地观看用时（v1 已实现）
+
+v1 使用同进程 `backend.stats.get()`；功能入口为 `getStats(driver, today?)` 与
+`createStatsService(driver, now)`。它是只读调用，不携带 `expectedVersion` 或幂等键。
+
+```json
+{
+  "today": "2026-12-02",
+  "weekStart": "2026-11-30",
+  "weekEnd": "2026-12-06",
+  "monthStart": "2026-12-01",
+  "monthEnd": "2026-12-31",
+  "totalDurationSec": 12345,
+  "weekDurationSec": 3600,
+  "monthDurationSec": 5400,
+  "courses": [
+    {
+      "courseId": "c_01",
+      "title": "计算机网络",
+      "totalDurationSec": 12345,
+      "weekDurationSec": 3600,
+      "monthDurationSec": 5400
+    }
+  ]
+}
+```
+
+- `today`、`weekStart`、`weekEnd`、`monthStart`、`monthEnd` 均为 `Asia/Shanghai` 日期；时长为整数秒。
+- 数据只来自可见课程的 `watch_records`，按 `[start_sec,end_sec)` 裁剪到 `episodes.duration_sec`。
+- 同一 `(courseId,episodeId)` 在累计、本周、本月三个范围内分别做区间并集；重叠的 task/manual 或重复记录只计一次。
+- 本周为周一至周日，月为自然月；三个范围分别按 `watched_on` 过滤后再做并集，不是总累计的简单切片。
+- 软删除课程及其记录完全排除；可见但无记录的课程保留并返回 0。
+- 不混入任务 `planned_minutes`、`positionSec` 或 B 站个人观看历史；不提供“精确专注时长”。
+- 排序为 `totalDurationSec` 降序、课程 `updated_at` 降序、课程 ID 升序。
+
+#### 4.10.2 目标完成度统计（未实现）
+
 `GET /stats/summary?from=2026-11-01&to=2026-11-30`
 
 ```json
@@ -1464,7 +1501,9 @@ type CatchUpOverdueResultDTO = {
 }
 ```
 
-统计口径见 `schedule-spec.md` §13；`pendingMinutes` 含所有非 superseded pending（含 blocked）；软删除课程不计入；不提供“专注时长”。
+这是目标契约，当前 App 与 backend 未完整实现。统计口径见 `schedule-spec.md` §13.2；
+`pendingMinutes` 含所有非 superseded pending（含 blocked）；软删除课程不计入。
+完成率、连续天数、待完成分钟与 D8 的观看用时是不同指标，不得互相替代。
 
 `completedMinutes` 是已完成任务 `planned_minutes` 的固定快照之和；之后修改倍速或笔记系数不会重算历史完成分钟。若需要同时展示按当前参数换算的估值，应单独命名，不能覆盖历史口径。
 
@@ -1579,7 +1618,7 @@ schedule 与 history 的细分拒绝条件通过 `VALIDATION_FAILED.details.reas
 - 分段分钟各自向上取整，合计可能比每日目标多 1–2 分钟，仅展示；不得把合计 `plannedMinutes` 当作 `DAILY_OVERLOAD` 判定依据，判定以服务端 `plannedSec` / `budgetSec` 为准。
 - `daily_episodes` 的时间合计只展示/提示，不构成第二硬约束；前端不得自行显示分钟型 `DAILY_OVERLOAD`。
 - `GLOBAL_DAILY_OVERLOAD`、`/calendar` 的 `globalOverloaded` 与本地超载警告均由后端计算；前端只展示，不得阻断预览/保存/加餐/移动/重排，也不得自动改动其他课程。
-- 更新/删除既有资源（单用户设置除外）带版本，所有写操作带幂等键。当前 App 0.1.0 的历史改期/删除遇到 `VERSION_CONFLICT` 时只在对应卡片显示错误，不自动重拉或重新预览；后续（未实现）才要求重新拉详情/任务并重新预览。
+- 更新/删除既有资源（单用户设置除外）带版本，所有写操作带幂等键。当前 App 0.1.1 的历史改期/删除遇到 `VERSION_CONFLICT` 时只在对应卡片显示错误，不自动重拉或重新预览；后续（未实现）才要求重新拉详情/任务并重新预览。
 - `changeId` 只用于一次成功 apply；仅在返回 `PREVIEW_EXPIRED` 或 `VERSION_CONFLICT` 时强制重新读取并重新预览，其他未提交的失败可按原参数重试同一 `changeId`。
 - 今日页只渲染日查询操作（逻辑契约 `GET /day/{date}`）的返回结果；不要自行按 active plan 拼接。
 - 今日区分别展示“待完成 N 集/个”（pending 计数）与“已完成 M 集/个”（`doneCount`）；`taskCount` 含历史完成记录，不得当作每日集数。
@@ -1601,4 +1640,4 @@ schedule 与 history 的细分拒绝条件通过 `VALIDATION_FAILED.details.reas
 - 跨课程共享续播位置（v2）。
 - `EXTRA_TARGET_MOVED_TO_WORKDAY`/`SOURCE_DAY_UNDERFILLED` 是否并入共享 `WarningCode` 联合类型（当前为 `ScheduleWarning.code: string`）。
 - 是否在未来提供分钟型计划的移动/加餐；v1 仅支持 active `daily_episodes`。
-- 部分观看位置基线、整集已看基线是否计入统计；v1 只做整集 manual 基线，统计口径待确认。
+- 部分观看位置基线、整集已看基线是否计入完成率/连续天数；v1 只做整集 manual 基线和 D8 观看用时统计，二者口径独立。

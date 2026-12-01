@@ -36,6 +36,7 @@ import FavoriteImporter from "./components/FavoriteImporter.tsx";
 import HistoryCalendar from "./components/HistoryCalendar.tsx";
 import HiddenCourses from "./components/HiddenCourses.tsx";
 import ScheduleWorkbench from "./components/ScheduleWorkbench.tsx";
+import StatsScreen from "./components/StatsScreen.tsx";
 import {
   MAX_DAILY_EPISODES,
   MIN_DAILY_EPISODES,
@@ -263,9 +264,9 @@ function WarningList({ warnings }: { warnings: Warning[] }) {
 export default function App() {
   const scrollRef = useRef<ScrollViewInstance | null>(null);
   const [busyKey, setBusyKey] = useState<string | null>(null);
-  const [screen, setScreen] = useState<"study" | "courses" | "calendar">(
-    "study",
-  );
+  const [screen, setScreen] = useState<
+    "study" | "courses" | "calendar" | "stats"
+  >("study");
 
   const [sourceUrl, setSourceUrl] = useState("");
   const [sourcePreview, setSourcePreview] =
@@ -927,14 +928,18 @@ export default function App() {
               ? "今日学习"
               : screen === "courses"
                 ? "课程库"
-                : "学习日历"}
+                : screen === "calendar"
+                  ? "学习日历"
+                  : "学习统计"}
           </Text>
           <Text style={styles.subtitle}>
             {screen === "study"
               ? "一门课一页，按课程分别安排和完成今天的学习任务。"
               : screen === "courses"
                 ? "管理本地课程；导入新链接不会覆盖已有课程。"
-                : "按北京时间回看每天看过哪些课、学了多少分钟。"}
+                : screen === "calendar"
+                  ? "按北京时间回看每天看过哪些课、学了多少分钟。"
+                  : "按观看历史汇总全部课程与单门课程的累计、本周和本月用时。"}
           </Text>
         </View>
 
@@ -958,6 +963,8 @@ export default function App() {
               testID="retry-init-button"
             />
           </View>
+        ) : screen === "stats" ? (
+          <StatsScreen backend={boot.workspace.session.backend} />
         ) : screen === "calendar" ? (
           <HistoryCalendar
             backend={boot.workspace.session.backend}
@@ -1915,6 +1922,34 @@ export default function App() {
               ]}
             >
               日历
+            </Text>
+          </Pressable>
+          <Pressable
+            accessibilityRole="tab"
+            accessibilityState={{ selected: screen === "stats" }}
+            onPress={() => setScreen("stats")}
+            style={({ pressed }) => [
+              styles.bottomNavItem,
+              screen === "stats" && styles.bottomNavItemActive,
+              pressed && styles.buttonPressed,
+            ]}
+            testID="screen-stats-tab"
+          >
+            <Text
+              style={[
+                styles.bottomNavIcon,
+                screen === "stats" && styles.bottomNavTextActive,
+              ]}
+            >
+              ▥
+            </Text>
+            <Text
+              style={[
+                styles.bottomNavLabel,
+                screen === "stats" && styles.bottomNavTextActive,
+              ]}
+            >
+              统计
             </Text>
           </Pressable>
         </View>

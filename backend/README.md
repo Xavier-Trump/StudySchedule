@@ -23,6 +23,8 @@ because it does not import `node:sqlite` or other Node built-ins.
   backfill, date correction, and deletion of any record. Deletion always
   removes the record and bumps the course version; only a task record whose
   linked task is still `done` restores that task to `pending`.
+- `StatsService`: read-only cumulative, current-week, current-month, and
+  per-course watch durations derived from `watch_records`.
 - `ScheduleService`: preview/apply for one-off extra episodes and moving one
   pending task to another workday.
 - Node 24 `node:sqlite` adapter for tests and local tooling.
@@ -36,7 +38,7 @@ package.
 ## Local Quick Start
 
 ```ts
-import { migrate, createBackend } from "../src/index.ts";
+import { migrate, createBackend, getStats } from "../src/index.ts";
 import { NodeSqliteDriver } from "../src/db/nodeSqlite.ts";
 
 const driver = new NodeSqliteDriver("study.db");
@@ -46,6 +48,7 @@ const backend = createBackend(driver);
 const settings = backend.settings.get();
 const today = backend.day.get("2026-11-25");
 const history = backend.history.get("2026-11-01", "2026-11-30");
+const stats = backend.stats.get();
 
 driver.close();
 ```
@@ -95,6 +98,7 @@ getSettings(driver);
 updateSettings(driver, { globalDailyMinutesWarning: 480 });
 getDay(driver, "2026-11-25");
 getCalendar(driver, "2026-11-01", "2026-11-30");
+getStats(driver, "2026-11-25");
 ```
 
 `createBackend(driver)` exposes the same services through a stable object:
@@ -104,6 +108,7 @@ backend.history.get("2026-11-01", "2026-11-30");
 backend.history.addManual(courseId, episodeId, "2026-11-20");
 backend.history.updateDate(recordId, "2026-11-21", expectedVersion);
 backend.history.removeRecord(recordId, expectedVersion);
+backend.stats.get();
 
 backend.schedule.previewExtra(courseId, count);
 backend.schedule.previewMove(taskId, "2026-11-28");
@@ -178,6 +183,22 @@ Only a `manual` record with `start_sec=0` and
 pending tasks without requiring replacement mappings, and leaves done/skipped
 rows untouched. Task records and `position_sec` never automatically become an
 “already watched” baseline.
+
+## Statistics
+
+`backend.stats.get()` and the functional `getStats(driver, today?)` are
+read-only. `createStatsService(driver, now)` resolves `today` from the injected
+clock in Asia/Shanghai. The summary reports the current Monday-Sunday week and
+calendar month, plus cumulative totals.
+
+All durations come only from `watch_records`; task planned minutes, playback
+progress, and Bilibili history are not used. Each record is interpreted as
+`[start_sec, end_sec)` and clipped to the episode duration. Intervals for the
+same course and episode are unioned independently for the cumulative, week,
+and month ranges, so overlapping task/manual or duplicate records are counted
+once. Soft-deleted courses and their records are excluded. Visible courses with
+no records remain in the result with zero durations; courses are ordered by
+total duration descending, then `updated_at` descending, then course ID.
 
 ## Task Defer vs Terminal Skip
 

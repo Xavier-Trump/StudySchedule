@@ -35,6 +35,10 @@ import {
   updateSettings,
   type SettingsPatch,
 } from "./services/settings.ts";
+import {
+  createStatsService,
+  type StatsSummaryDTO,
+} from "./services/stats.ts";
 import { previewFavorite, previewVideo } from "./services/sources.ts";
 import {
   catchUpOverdue,
@@ -163,6 +167,15 @@ export type {
   HistoryService,
   RemoveRecordResult,
 } from "./services/history.ts";
+export {
+  createStatsService,
+  getStats,
+} from "./services/stats.ts";
+export type {
+  StatsCourseDTO,
+  StatsService,
+  StatsSummaryDTO,
+} from "./services/stats.ts";
 export type {
   ExtraPreviewDTO,
   MovePreviewDTO,
@@ -265,6 +278,9 @@ export interface BackendServices {
       expectedVersion: number,
     ): ReturnType<HistoryService["removeRecord"]>;
   };
+  stats: {
+    get(): StatsSummaryDTO;
+  };
   schedule: {
     previewExtra(
       courseId: string,
@@ -332,6 +348,7 @@ export function createBackend(
 
   const plans = createPlansService(driver, now);
   const history = createHistoryService(driver, now);
+  const stats = createStatsService(driver, now);
   const schedule = createScheduleService(driver, now);
   const courses = createCoursesService(driver, now);
 
@@ -399,6 +416,9 @@ export function createBackend(
         history.updateDate(recordId, watchedOn, expectedVersion),
       removeRecord: (recordId, expectedVersion) =>
         history.removeRecord(recordId, expectedVersion),
+    },
+    stats: {
+      get: () => stats.get(),
     },
     schedule: {
       previewExtra: (courseId, count) =>
