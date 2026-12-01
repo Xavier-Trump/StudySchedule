@@ -1,0 +1,50 @@
+{
+  "today": "2026-11-25",
+  "course": {
+    "id": "c_deadline",
+    "title": "计算机网络（截止日期示例）",
+    "version": 1,
+    "episodes": [
+      {
+        "id": "ep_01",
+        "ordinal": 1,
+        "title": "第 1 集",
+        "durationSec": 2700,
+        "available": true,
+        "excludedFromPlan": false,
+        "positionSec": 0,
+        "tasks": []
+      },
+      {
+        "id": "ep_02",
+        "ordinal": 2,
+        "title": "第 2 集",
+        "durationSec": 2700,
+        "available": true,
+        "excludedFromPlan": false,
+        "positionSec": 0,
+        "tasks": []
+      },
+      {
+        "id": "ep_03",
+        "ordinal": 3,
+        "title": "第 3 集",
+        "durationSec": 2700,
+        "available": true,
+        "excludedFromPlan": false,
+        "positionSec": 0,
+        "tasks": []
+      }
+    ]
+  },
+  "params": {
+    "mode": "deadline",
+    "deadline": "2026-11-27",
+    "maxDailyMinutes": 90,
+    "speed": 1.0,
+    "noteFactor": 1.0,
+    "startDate": "2026-11-25",
+    "restWeekdays": [],
+    "skipDates": []
+  }
+}

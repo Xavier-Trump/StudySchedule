@@ -1,0 +1,72 @@
+# 文档索引
+
+本目录记录 StudySchedule 的产品取舍、排期规约、逻辑接口、架构和交付边界。
+当前应用版本为 **0.1.0**（Android `versionCode` 8），文档修订号与应用版本号相互独立。
+
+文档描述的是目标契约与已确认边界，不保证其中每一项都已接入 App。当前实现状态以
+[前端对接清单](frontend-handoff.md) 顶部的“当前实现状态”和根目录 README 的
+“当前限制”为准。
+
+## 文档
+
+| 文档 | 作用 | 状态 |
+|---|---|---|
+| [product-decisions.md](product-decisions.md) | D1–D7 产品决策、硬约束与不做项 | v1.5，已确认，产品边界最高优先级 |
+| [schedule-spec.md](schedule-spec.md) | 计划生成、重排、历史冻结、移动、加餐和自动顺延的不变量 | v0.12，规范性规约，评审候选 |
+| [api-contract.md](api-contract.md) | 同进程服务的逻辑 DTO、错误、幂等和并发契约 | Draft v0.21，未冻结 |
+| [backend-architecture.md](backend-architecture.md) | 模块边界、SQLite、服务分层、迁移与测试策略 | v0.10 |
+| [frontend-handoff.md](frontend-handoff.md) | 页面按钮、动作、状态、testID 与逻辑接口映射 | v0.11，含当前实现差异 |
+| [compliance.md](compliance.md) | 哔哩哔哩数据获取、本地个人数据与发布边界 | v0.6，不构成法律意见 |
+| [requirements-backlog.md](requirements-backlog.md) | 尚未升格为正式决策的需求与验收口径 | v0.3，持续更新 |
+
+## 建议阅读顺序
+
+1. 先看 [产品决策](product-decisions.md)，确认哪些约束不能自行改变。
+2. 再看 [数据与合规](compliance.md)，确认 B 站数据、登录、Cookie 和发布的边界。
+3. 涉及日期或任务语义时，以 [排期规约](schedule-spec.md) 为准。
+4. 涉及 DTO、错误或并发时，看 [API 契约](api-contract.md)。
+5. 做界面或联调时，看 [前端对接清单](frontend-handoff.md)。
+6. 需要理解代码分层、SQLite 和事务边界时，看 [后端架构](backend-architecture.md)。
+7. 计划新增功能时，先检查 [需求待办](requirements-backlog.md)，必要时先补产品决策和规约。
+
+若文档之间冲突，优先级为：`product-decisions.md` → `schedule-spec.md` →
+`api-contract.md` → `frontend-handoff.md` / `backend-architecture.md` →
+`requirements-backlog.md`。实现与契约不一致时，不得用实现反推为已确认语义；应记录
+差异并决定是修实现还是正式修订文档。
+
+## 当前实现边界
+
+App 0.1.0 已接通的主链路：
+
+- 公开 B 站单视频、多 P 和公开收藏夹导入；本地多课程、课程刷新、软隐藏与恢复。
+- `daily_episodes` 计划预览/apply、重新排期、完成、队列顺延、顺序缺口修复和逾期自动顺延的显式维护入口。
+- 一次性加餐；长按任务选中后在目标日期点“移到这里”直接移动，无独立预览/确认层，
+  后端内部仍执行 `previewMove` + `apply`。
+- 历史日历、手动整集补记、改期和删除；界面不区分记录来源。
+
+尚未端到端交付：
+
+- 分钟模式和截止日期模式的 App/后端接入；这些算法存在于共享 `planner-core` 与参考实现中。
+- 播放进度续播、任务重开、统计页、设置页、备份导入/导出和课程搜索。
+- 正式签名分发与商店发布；仓库不附带 APK。
+
+## 文档维护约定
+
+- 应用版本固定为 `0.1.0`，Android `versionCode` 固定为 `8`；未获得明确发布指令不得修改。
+- 文档修订号（如 `v0.12`、`Draft v0.21`）是文档版本，不是应用版本。
+- 改变排期语义、接口边界、数据模型、平台范围、加密或备份策略时，先更新产品决策，
+  再同步排期、接口、架构、前端和合规文档。
+- 移动功能的用户界面统一写“调整日期 / 移动（Move）”“长按选中 → 点‘移到这里’”；
+  后端内部实现可继续使用 `previewMove` 和 `apply`。
+- 不确定是否属于 v1 的能力写入 `requirements-backlog.md`，不得在实现中临时扩权。
+
+## 2026-12-01 发布快照验证
+
+- App TypeScript 类型检查通过。
+- 后端测试 **152/152** 通过。
+- `planner-core` 测试 **7/7** 通过。
+- 参考规划器测试 **67/67** 通过。
+- Expo Android 导出通过。
+- 本轮未重新执行 Android 真机冷启动、真实 B 站网络导入或哔哩哔哩客户端深链验收。
+
+验证命令与仓库构建说明见根目录 [README.md](../README.md)。

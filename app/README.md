@@ -1,0 +1,68 @@
+# 考研学习规划 Android App
+
+版本 0.1.0（versionCode 8）。当前交付是 Expo SDK 58 + React Native 0.88 + TypeScript，
+后端与 UI 位于同一 JS 运行时，SQLite 使用 `expo-sqlite`。仅支持 Android。
+
+## 当前页面与能力
+
+底部固定导航有三页：
+
+- **学习（默认）**：顶部课程分页显示 `01 / 02 / 03 / +`，页签与课程大卡同处一张 `courseDeck` 白卡，页签贴在卡片顶部；一页只显示当前课程的大卡、学习计划、`ScheduleWorkbench` 和今日任务，今日任务按当前课程过滤。切换课程会重新读取课程详情，并重置每天集数输入和计划预览。没有课程时引导去课程库。
+- **课程**：列出全部本地课程（页码、集数、计划完成日期、当前课程标识）；点击课程回到学习页。每门课提供“刷新课程”和“隐藏课程”：刷新先预览远端差异，确认后只更新课程/单集元数据并标记计划可能过期，不自动重排任务；隐藏为软删除，保留任务与学习历史。被隐藏的课程会收进“已隐藏课程”折叠区，可展开并确认恢复；恢复只清除隐藏标记并递增课程版本，不重建计划、不重排任务、不改动历史。添加课程表单位于本页，支持粘贴单个公开 B 站视频链接预览并导入；公开收藏夹支持先预览、分页加载、多选后逐门导入，不会覆盖已有课程。课程页码在本次运行中保持稳定，冷启动仍按后端 `updated_at` 顺序加载，可能重排。
+- **日历**：按北京时间查看 `watch_records` 的观看历史、每日集数/时长、修改记录日期、手动补记整集已看；所有观看记录都可删除，删除始终移除历史并置 stale，只有关联任务当前仍为 `done` 时才撤销完成并恢复为待完成。补记支持从本地课程下拉选择课程，单集从本地单集目录选择并显示序号、标题和时长，不可用或零时长的集显示“不可补记”且不可选择。
+
+“跳过”调用后端 `defer`，把本集移到队尾并从北京时间今天重铺 pending，这个语义不变；“看完了”写入任务完成历史。若较早的集被顺延到队尾，而当前 pending 已从更晚的集开始，课程大卡会显示顺序缺口横幅：有单一待办时可在原生确认后点“从第 N 集继续”，调用 `restoreSequenceGap` 只把该集移到队首并刷新；缺失任务或多段待办只在横幅提示，按钮仅进入“预览重新排期”，仍由用户确认 apply。修复不会修改每天集数，也不会自动重排或抹掉有意顺延。删除 task 历史记录可修正误触的“看完了”，但仅当关联任务当前仍为 `done` 时恢复 pending；任务已为 pending/skipped/superseded 或不存在时只删历史，重新预览/apply 后才按当前状态重排。加餐必须先预览再确认，不改变 `dailyEpisodes` 基准。调整日期采用“长按选中 + 点目标日”：长按待办卡片约 350ms 进入选中态（再长按一次或点“取消”退出），再点目标日期卡上的“移到这里”，直接 apply（内部仍走 preview+apply 的同一后端校验，但不弹确认预览）。点按卡片不会移动，也没有手势移动、滑动框或移动确认层，日程板就是整页自然滚动。学习历史只记录 App 内完成和用户手动补记，不读取 B 站个人观看历史。计划版本与 `planId` 属于内部实现，不在课表、计划预览或应用结果 UI 中展示。
+
+打开 App、从后台回到前台且跨日，或进入“学习”页且跨日时，App 会先自动顺延逾期未完成的内容，再按顺延后的日期展示当天任务；手动“刷新今日任务”也会先执行一次顺延。调整日期操作若发现逾期未顺延，会先执行一次顺延并提示重新长按选中并选择新日期，不会自动重试。普通刷新只读取数据，不会改变排期。
+
+当前仍未交付：分钟和截止日期排期、进度续播、统计页、导入/导出、课程搜索/筛选与批量刷新。课程库已支持本地多课程选择与切换、公开收藏夹批量导入、单课刷新、软隐藏和隐藏课程恢复。
+
+## 开发运行
+
+在 `app` 目录执行：
+
+```powershell
+npm install
+npx expo start
+```
+
+同一局域网内的 Android 真机可用 Expo Go 扫码调试。Expo Go 不是发布产物，不能用来验收正式签名或 `allowBackup`。
+
+```powershell
+npm run android
+```
+
+需要已连接的 Android 设备或模拟器。
+
+## 检查与构建
+
+```powershell
+npx tsc --noEmit
+npx expo config --type public
+npx expo export --platform android --output-dir .latest-export
+```
+
+本轮验收 APK 使用 `app/android` 的 Gradle release 变体构建：
+
+```powershell
+cd android
+.\gradlew.bat :app:assembleRelease -PreactNativeArchitectures=arm64-v8a
+```
+
+输出在 `android/app/build/outputs/apk/release/app-release.apk`。当前测试包使用 Android Debug 证书签名，只适合验收，不是商店发布签名。正式发布必须改用自有 release keystore，并重新验证 `allowBackup=false`、权限和深链。
+
+## 数据与安全边界
+
+- 只访问公开 B 站元数据，不登录、不保存 Cookie、不下载视频；收藏夹导入只支持公开收藏夹。
+- `watch_records`、课程标题和任务都是本地个人数据；数据库未做 SQLCipher/应用层加密。
+- `app.json` 设置 `android.allowBackup=false`；备份（未来显式导出/导入）为明文，导出前必须提示“备份未加密，请自行保管”。
+- 不把播放位置自动当作完成，不把任务完成记录自动当成整集已看基线。
+- Android 启用 edge-to-edge；底部导航目前使用保守的底部留白，真机手势导航和三键导航仍需在发布验收中检查。
+
+## 根外源码与 Metro
+
+`metro.config.js` 把 `watchFolders` 指向项目根，并在
+`resolver.nodeModulesPaths` 中加入 `app/node_modules` 与
+`project-root/node_modules`。页面通过相对路径导入
+`../backend/src/index.ts` 和 `../backend/src/db/openExpoDatabase.ts`，
+没有复制后端源码，也没有启动 HTTP 服务。

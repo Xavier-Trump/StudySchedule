@@ -1,0 +1,128 @@
+# StudySchedule
+
+本地优先的考研网课学习计划 Android App。把公开的哔哩哔哩课程视频、分 P
+视频或公开收藏夹整理成本地课程，按每天集数生成学习计划，并记录实际完成情况。
+
+当前版本：**0.1.0**（Android `versionCode` 8）
+
+> 本项目与哔哩哔哩官方无关联，不登录、不保存 Cookie、不下载视频，也不读取个人
+> 观看历史。公开页面接口并非哔哩哔哩面向第三方开发者的稳定契约；使用和分发前请
+> 阅读 [数据与合规边界](docs/compliance.md)。
+
+## 功能
+
+- 导入公开的哔哩哔哩单视频、多 P 视频和公开收藏夹，支持本地多课程管理、课程刷新、
+  软隐藏与恢复。
+- 按“每天 N 集”生成计划；完成、跳过、队列顺延、加餐和调整日期均在本地生效。
+- 调整日期使用“长按任务选中 → 点目标日期的‘移到这里’”，点按不会移动，也没有
+  手势移动或二次确认页。
+- 逾期未完成任务可在 App 启动、跨日回到学习页或手动刷新时自动顺延；普通读取不写库。
+- 历史日历支持查看、修改日期、手动补记整集和删除记录；删除误触的“看完了”记录时，
+  仅在关联任务仍为完成态的情况下恢复为待完成。
+- 所有课程、计划、任务和历史保存在本机 SQLite，同进程调用后端，不启动 HTTP 服务。
+
+## 技术结构
+
+```text
+app/             Expo + React Native Android 界面
+backend/         同进程 TypeScript 后端、SQLite 迁移与业务服务
+planner-core/    前后端共享的纯函数排期核心
+planner/         参考命令行、Golden 用例与脱敏 B 站 DTO fixture
+docs/            产品、排期、接口、架构、前端与合规文档
+scripts/         统一检查入口
+```
+
+数据流：
+
+```text
+React Native UI → backend services → planner-core
+                              ↓
+                        expo-sqlite
+```
+
+App 不依赖独立服务器。B 站适配层只请求公开元数据，响应 DTO 在进入业务层前完成校验
+和归一化；接口变化或风控失败时应回退到手动导入，而不是绕过限制。
+
+## 开发
+
+要求：Node.js 24+、npm，以及 Android 真机或模拟器。当前只支持 Android。
+
+```powershell
+npm --prefix app install
+npm --prefix app run start
+```
+
+Expo Go 仅用于开发调试，不代表正式构建或安全边界。使用本地 Android 工程运行：
+
+```powershell
+Set-Location app
+npx expo prebuild --platform android
+npx expo run:android
+```
+
+`app/android/` 是 prebuild 生成目录，不纳入仓库。
+
+## 检查
+
+在项目根目录运行：
+
+```powershell
+npm --prefix app run typecheck
+npm --prefix backend test
+npm --prefix planner-core test
+npm --prefix planner test
+.\scripts\check.ps1 -WithExport
+```
+
+最后一条会额外执行 Expo Android 导出，并写入被忽略的 `.verify-check-export/`。
+
+## Android 构建
+
+仓库不附带 APK。可以本地生成 ARM64 测试包：
+
+```powershell
+Set-Location app
+npx expo prebuild --platform android
+.\android\gradlew.bat :app:assembleRelease -PreactNativeArchitectures=arm64-v8a
+```
+
+产物位于 `app/android/app/build/outputs/apk/release/app-release.apk`。本地默认构建
+使用调试证书，只适合内部验收；对外分发前必须配置自有 release keystore，并重新核验
+签名、`allowBackup=false`、权限和深链行为。
+
+## 数据与隐私
+
+- 不提供登录，不保存哔哩哔哩 Cookie、会话令牌或账号凭据。
+- 不下载、转码、代理或再分发视频、字幕和弹幕；点击学习只尝试打开哔哩哔哩客户端，
+  失败时回退到 HTTPS 页面。
+- 课程标题、收藏夹条目、计划和历史记录属于本地个人数据，默认只存本机。
+- SQLite 数据库未做整库加密；Android 已设置 `allowBackup=false`，目前也未提供导出
+  功能。正式增加备份前必须明示“备份未加密”并做恢复校验。
+- 日志和诊断信息不得包含 Cookie、授权头、收藏夹隐私或完整本地路径。
+
+完整边界见 [docs/compliance.md](docs/compliance.md)。
+
+## 当前限制
+
+- App 当前只开放“每天集数”排期。分钟模式、截止日期模式在 `planner-core` 与参考实现
+  中有规约和算法，但尚未完整接入 App。
+- 播放进度续播、任务重开、统计页、备份导入/导出、课程搜索和批量刷新尚未交付。
+- 自动顺延仅覆盖可安全处理的 active `daily_episodes` 计划；无法处理的计划会保留原状
+  并报告原因。
+- 真机冷启动、真实网络条件下的 B 站导入、长列表性能和官方客户端深链仍需持续验收。
+
+## 文档
+
+文档索引见 [docs/README.md](docs/README.md)。产品边界以
+[产品决策](docs/product-decisions.md) 为准，排期语义以
+[排期规约](docs/schedule-spec.md) 为准，接口以
+[API 契约](docs/api-contract.md) 为准；当前实现与完整契约的差异在
+[前端对接清单](docs/frontend-handoff.md) 和本文“当前限制”中持续记录。
+
+## 许可证
+
+项目代码以 [MIT License](LICENSE) 开源，Copyright (c) 2026 Xavier-Trump。
+
+`app/LICENSE` 是创建 Expo 工程时保留的上游模板许可证，适用于对应的 Expo 模板部分；
+第三方依赖、名称和商标分别受其各自条款约束。MIT 许可不授予哔哩哔哩内容、封面、
+商标或接口的再分发权利。

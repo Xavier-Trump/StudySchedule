@@ -1,0 +1,43 @@
+{
+  "code": 0,
+  "message": "0",
+  "data": {
+    "season_id": 880000001,
+    "mid": 900000001,
+    "title": "示例合集：操作系统导论（虚构）",
+    "owner": {
+      "mid": 900000001,
+      "name": "示例UP主"
+    },
+    "archives": [
+      {
+        "bvid": "BV1M0M0M0M0M",
+        "cid": 900000101,
+        "page": 1,
+        "title": "第 1 讲 进程与线程",
+        "duration": 1800
+      },
+      {
+        "bvid": "BV1M0M0M0M1",
+        "cid": 900000201,
+        "page": 1,
+        "title": "第 2 讲 调度策略",
+        "duration": 2400
+      },
+      {
+        "bvid": "BV1M0M0M0M1",
+        "cid": 900000299,
+        "page": 1,
+        "title": "重复占位条目（应被去重）",
+        "duration": 2401
+      },
+      {
+        "bvid": "BV1M0M0M0M2",
+        "cid": 900000302,
+        "page": 2,
+        "title": "第 3 讲 内存管理",
+        "duration": 3125
+      }
+    ]
+  }
+}

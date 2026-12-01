@@ -1,0 +1,39 @@
+{
+  "today": "2026-11-25",
+  "course": {
+    "id": "c_network",
+    "title": "计算机网络",
+    "version": 1,
+    "episodes": [
+      {
+        "id": "ep_01",
+        "ordinal": 1,
+        "title": "1.1 计算机网络概述",
+        "durationSec": 2700,
+        "available": true,
+        "excludedFromPlan": false,
+        "positionSec": 0,
+        "tasks": []
+      },
+      {
+        "id": "ep_02",
+        "ordinal": 2,
+        "title": "1.2 协议与分层",
+        "durationSec": 3600,
+        "available": true,
+        "excludedFromPlan": false,
+        "positionSec": 0,
+        "tasks": []
+      }
+    ]
+  },
+  "params": {
+    "mode": "daily_minutes",
+    "dailyMinutes": 45,
+    "speed": 1.0,
+    "noteFactor": 1.0,
+    "startDate": "2026-11-25",
+    "restWeekdays": [7],
+    "skipDates": []
+  }
+}

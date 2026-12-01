@@ -1,0 +1,56 @@
+# Dependencies
+node_modules/
+**/node_modules/
+
+# Expo and local build output
+app/.expo/
+app/.latest-export/
+app/.tester-export*/
+app/.ui-export/
+app/.verify-export*/
+app/.independent-verify-export*/
+app/.export-*/
+app/dist/
+app/web-build/
+app/expo-env.d.ts
+app/*.tsbuildinfo
+app/ios/
+app/android/
+.verify-check-export/
+
+# Local screenshots and generated previews
+.screenshots/
+.trae-html-share-packages/
+*.png.tmp
+
+# APKs, download service, and build evidence
+artifacts/
+
+# Local scratch files
+/index.html
+/$null
+*.log
+*.tmp
+*.bak
+
+# Local environment and credentials
+.env
+.env.*
+!.env.example
+*.jks
+*.keystore
+*.p8
+*.p12
+*.key
+*.pem
+local.properties
+
+# Editors and operating systems
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Local agent workspace instructions
+/AGENTS.md

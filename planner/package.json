@@ -1,0 +1,12 @@
+{
+  "name": "kaoyan-planner-m0",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "M0 reference implementation for the study planner contract",
+  "scripts": {
+    "test": "node --experimental-strip-types --experimental-sqlite --test tests/invariants.test.ts tests/golden.test.ts tests/schema.test.ts tests/fixtures.test.ts tests/cli.test.ts",
+    "planner": "node --experimental-strip-types src/cli.ts",
+    "check": "npm test"
+  }
+}

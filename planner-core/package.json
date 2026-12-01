@@ -1,0 +1,14 @@
+{
+  "name": "kaoyan-planner-core",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Dependency-free shared scheduling core for the study planner",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "check": "npm test",
+    "test": "node --experimental-strip-types --test tests/smoke.test.ts"
+  }
+}

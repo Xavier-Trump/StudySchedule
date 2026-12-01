@@ -1,0 +1,49 @@
+{
+  "today": "2026-11-25",
+  "course": {
+    "id": "c_episodes",
+    "title": "计算机网络（集数模式示例）",
+    "version": 1,
+    "episodes": [
+      {
+        "id": "ep_01",
+        "ordinal": 1,
+        "title": "第 1 集",
+        "durationSec": 2700,
+        "available": true,
+        "excludedFromPlan": false,
+        "positionSec": 0,
+        "tasks": []
+      },
+      {
+        "id": "ep_02",
+        "ordinal": 2,
+        "title": "第 2 集",
+        "durationSec": 3600,
+        "available": true,
+        "excludedFromPlan": false,
+        "positionSec": 0,
+        "tasks": []
+      },
+      {
+        "id": "ep_03",
+        "ordinal": 3,
+        "title": "第 3 集",
+        "durationSec": 1800,
+        "available": true,
+        "excludedFromPlan": false,
+        "positionSec": 0,
+        "tasks": []
+      }
+    ]
+  },
+  "params": {
+    "mode": "daily_episodes",
+    "dailyEpisodes": 2,
+    "speed": 1.25,
+    "noteFactor": 1.2,
+    "startDate": "2026-11-25",
+    "restWeekdays": [],
+    "skipDates": []
+  }
+}

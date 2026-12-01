@@ -1,0 +1,33 @@
+{
+  "code": 0,
+  "message": "0",
+  "data": {
+    "bvid": "BV1M0M0M0M0M",
+    "title": "示例课程：数据结构基础（虚构）",
+    "videos": 3,
+    "owner": {
+      "mid": 900000001,
+      "name": "示例UP主"
+    },
+    "pages": [
+      {
+        "cid": 900000101,
+        "page": 1,
+        "part": "第 1 讲 线性表",
+        "duration": 754
+      },
+      {
+        "cid": 900000102,
+        "page": 2,
+        "part": "第 2 讲 栈与队列",
+        "duration": 901
+      },
+      {
+        "cid": 900000103,
+        "page": 3,
+        "part": "第 3 讲 树与二叉树",
+        "duration": 1203
+      }
+    ]
+  }
+}
