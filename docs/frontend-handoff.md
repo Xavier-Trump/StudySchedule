@@ -4,13 +4,13 @@
 
 前端可以自由设计视觉和交互，但必须保留本文列出的**动作、状态和边界**。产品边界以 `product-decisions.md` v1.6 为准，业务规则以 `schedule-spec.md` v0.13 为准，接口细节以 `api-contract.md` Draft v0.22 为准。
 
-**当前实现状态**：App 0.1.1 已实现底部导航“学习 / 课程 / 日历 / 统计”、顶部课程分页（`01 / 02 / 03 / +`，与课程大卡同处 `courseDeck` 白卡）、一页只显示当前课程、独立课程库、单视频导入、公开收藏夹批量导入、课程刷新预览/应用、课程软隐藏与恢复、计划预览/apply、今日任务、历史月度日历/补记/改期/删除、补记课程下拉与补记单集目录选择、加餐预览/apply 与调整日期/移动（长按选中后点“移到这里”直接执行），以及基于本地观看记录的全部/分课程累计、本周、本月用时统计。设置页、导入/导出仍未交付；本轮已完成代码与桌面构建验证，但收藏夹真实账号/真机交互仍需验收。
+**当前实现状态**：App 0.2.0 已实现底部导航“学习 / 课程 / 日历 / 统计”、顶部课程分页（`01 / 02 / 03 / +`，与课程大卡同处 `courseDeck` 白卡）、一页只显示当前课程、独立课程库、单视频导入、公开收藏夹批量导入、课程刷新预览/应用、课程软隐藏与恢复、计划预览/apply、今日任务、历史月度日历/补记/改期/删除、补记课程下拉与补记单集目录选择、加餐预览/apply 与调整日期/移动（长按选中后点“移到这里”直接执行），以及基于本地观看记录的全部/分课程累计、本周、本月用时统计。设置页、导入/导出仍未交付；本轮已完成代码与桌面构建验证，但收藏夹真实账号/真机交互仍需验收。
 
 ## 0. 五条硬约束
 
 1. **前端不做业务决策。** 不计算每日预算、不拆分视频区间、不推导完成状态、不把播放位置当完成，也不自行判定本地超载或全局超阈值。
 2. **结构性写操作必须“预览 → 用户确认 → apply”。** 包括首次生成计划、编辑计划、重新排期、加餐、刷新差异应用、导入恢复。移动（Move）是例外：用户长按 pending 卡约 350ms 选中后点目标日“移到这里”直接执行，不弹移动预览或确认层；前端在这一次操作内部调用 `previewMove` → `apply` 完成校验和原子写入。不得把加餐做成即时写库。
-3. **更新/删除既有资源（单用户设置除外）带 `expectedVersion`，所有写操作携带逻辑幂等键（同进程参数）。** 同一逻辑幂等键只用于参数完全一致的等价调用重试；历史改期/删除使用 `watch_records.version`，不是课程或任务版本。当前 App 0.1.1 在历史改期/删除遇到 `VERSION_CONFLICT` 时只在对应卡片显示错误，不自动重拉历史或重新预览；后续（未实现）才要求冲突后重新拉详情、重新预览，并使用新的 `expectedVersion`、`changeId` 和幂等键。
+3. **更新/删除既有资源（单用户设置除外）带 `expectedVersion`，所有写操作携带逻辑幂等键（同进程参数）。** 同一逻辑幂等键只用于参数完全一致的等价调用重试；历史改期/删除使用 `watch_records.version`，不是课程或任务版本。当前 App 0.2.0 在历史改期/删除遇到 `VERSION_CONFLICT` 时只在对应卡片显示错误，不自动重拉历史或重新预览；后续（未实现）才要求冲突后重新拉详情、重新预览，并使用新的 `expectedVersion`、`changeId` 和幂等键。
 4. **预览凭证 `changeId` 只用于一次 apply。** 参数改变、跨过午夜、版本变化后必须重新预览。
 5. **前端不直接请求 B 站。** 解析、限流、错误映射都在后端；播放只使用服务端返回的 `appScheme` 或 `playUrl`。
 
@@ -88,7 +88,7 @@
 
 数据来源：`GET /day/{date}`。不要自行按 active plan 拼接任务。
 
-当前 App 0.1.1 的学习页按课程分页，因此今日任务卡只展示 `task.courseId === 当前课程 id` 的任务；待完成数、计划分钟和已完成数也基于该过滤结果计算，不能把全局 `day.totals` 直接展示成某门课的数字。若其他课程当天也有待办，可提示“其他课程今日另有 N 项”，但不展示其任务详情。
+当前 App 0.2.0 的学习页按课程分页，因此今日任务卡只展示 `task.courseId === 当前课程 id` 的任务；待完成数、计划分钟和已完成数也基于该过滤结果计算，不能把全局 `day.totals` 直接展示成某门课的数字。若其他课程当天也有待办，可提示“其他课程今日另有 N 项”，但不展示其任务详情。
 
 任务卡片必须显示：课程名、集序号/标题、`startSec–endSec`、`plannedMinutes`、状态、`blockedReason`（如有）、`resumeSec`。
 
@@ -129,7 +129,7 @@
 
 **全局软警告**：`GLOBAL_DAILY_OVERLOAD` 表示全库当日 `plannedMinutes` 超过设置阈值。今日页顶部显示一次非阻断横幅，例如“该日全库计划 520 分钟，超过提醒阈值 480 分钟”；列出 `courseCount`、`planCount`。不提供“一键优化全部课程”，不得自动改其他课程或重排。
 
-当前 App 0.1.1 的课程分页只展示 `details.courseId` 等于当前课程的本地警告；没有 `courseId` 的全局警告继续显示。不要把其他课程的 `DAILY_EPISODE_OVERLOAD` 串到当前课程页。
+当前 App 0.2.0 的课程分页只展示 `details.courseId` 等于当前课程的本地警告；没有 `courseId` 的全局警告继续显示。不要把其他课程的 `DAILY_EPISODE_OVERLOAD` 串到当前课程页。
 
 **集数模式的时间**：`daily_episodes` 的任务卡可以显示 `plannedMinutes` 和 `LONG_EPISODE`，但只是时间提示；不要把当天总分钟与 `dailyMinutes` 比较，也不要在该模式显示分钟型超载。
 
@@ -137,7 +137,7 @@
 
 数据来源：`GET /courses?cursor=&limit=`。
 
-当前 App 0.1.1 的课程页列出全部本地课程及页码、集数、计划完成日期和当前标识；点击课程会读取详情并回到学习页。每门课内嵌 `CourseActions`：`course-refresh-{id}` 先只读预览，`course-refresh-preview-{id}` 展示差异，`course-refresh-confirm-{id}` 才应用，`course-refresh-cancel-{id}` 取消；`course-delete-{id}` 经原生二次确认后软隐藏课程。刷新不改任务、计划或历史，隐藏后课程从学习/课程/日历视图中消失，但底层记录保留。课程页下方的“已隐藏课程”折叠区从 `backend.courses.listHidden()` 读取隐藏课程，按隐藏时间倒序展示；区域 `hidden-courses-section`、标题折叠按钮 `hidden-courses-toggle`、每门课 `hidden-course-{id}`、恢复按钮 `course-restore-{id}`。恢复需原生二次确认，调用 `backend.courses.restore(course.id, course.version)`；成功后刷新 workspace 并选中恢复课程，仍停留在课程页。恢复只清空隐藏标记、递增课程版本并返回最新详情，不重建计划、不重排任务、不改动任务/历史/进度/事件；刷新失败时课程已恢复但界面显示“刷新课程库失败”，不得提示恢复失败。添加课程是课程页内表单，不是独立页面；导入成功后刷新课程摘要并选中新课程，`alreadyImported=true` 时选中已有课程，均不覆盖已有课程。从同一链接重新导入已隐藏课程会失败，并提示前往“已隐藏课程”恢复。
+当前 App 0.2.0 的课程页列出全部本地课程及页码、集数、计划完成日期和当前标识；点击课程会读取详情并回到学习页。每门课内嵌 `CourseActions`：`course-refresh-{id}` 先只读预览，`course-refresh-preview-{id}` 展示差异，`course-refresh-confirm-{id}` 才应用，`course-refresh-cancel-{id}` 取消；`course-delete-{id}` 经原生二次确认后软隐藏课程。刷新不改任务、计划或历史，隐藏后课程从学习/课程/日历视图中消失，但底层记录保留。课程页下方的“已隐藏课程”折叠区从 `backend.courses.listHidden()` 读取隐藏课程，按隐藏时间倒序展示；区域 `hidden-courses-section`、标题折叠按钮 `hidden-courses-toggle`、每门课 `hidden-course-{id}`、恢复按钮 `course-restore-{id}`。恢复需原生二次确认，调用 `backend.courses.restore(course.id, course.version)`；成功后刷新 workspace 并选中恢复课程，仍停留在课程页。恢复只清空隐藏标记、递增课程版本并返回最新详情，不重建计划、不重排任务、不改动任务/历史/进度/事件；刷新失败时课程已恢复但界面显示“刷新课程库失败”，不得提示恢复失败。添加课程是课程页内表单，不是独立页面；导入成功后刷新课程摘要并选中新课程，`alreadyImported=true` 时选中已有课程，均不覆盖已有课程。从同一链接重新导入已隐藏课程会失败，并提示前往“已隐藏课程”恢复。
 
 | 按钮/动作 | 接口 | 关键行为 |
 |---|---|---|
@@ -157,7 +157,7 @@
 
 数据来源：`POST /resolve`、`POST /sources/expand`、`POST /courses`。
 
-当前 App 0.1.1 使用 `backend.sources.previewFavorite(input,cursor?,limit?)` 预览公开收藏夹，并在课程页显示候选视频；支持 `favorite-load-more` 分页、`favorite-select-all` 全选可导入项、`favorite-candidate-{bvid}` 多选和 `favorite-import-button` 串行逐门导入。已在本地课程库中的视频、已导入项和失效视频不可选；私有收藏夹显示改用公开收藏夹或单视频导入的兜底提示。UI 不展示 `bvid`、`mediaId`、`changeId` 等内部编号。
+当前 App 0.2.0 使用 `backend.sources.previewFavorite(input,cursor?,limit?)` 预览公开收藏夹，并在课程页显示候选视频；支持 `favorite-load-more` 分页、`favorite-select-all` 全选可导入项、`favorite-candidate-{bvid}` 多选和 `favorite-import-button` 串行逐门导入。已在本地课程库中的视频、已导入项和失效视频不可选；私有收藏夹显示改用公开收藏夹或单视频导入的兜底提示。UI 不展示 `bvid`、`mediaId`、`changeId` 等内部编号。
 
 | 按钮/动作 | 接口 | 关键行为 |
 |---|---|---|
@@ -311,7 +311,7 @@
 - 日期格显示日号；有记录时显示 `N集`、紧凑时长和圆点；今天用边框、选中日期用主色填充。点击日期格子选中，展示该日记录，不使用原生日期选择器。
 - 月份切换按钮“‹ 上一月”`testID="history-prev-month"`、“下一月 ›”`testID="history-next-month"`；切到当前月选中今天，切到其他月选中该月 1 日。加载失败显示 `history-retry-load`。
 - 每条记录卡 `testID="history-entry"` 统一显示课程、集数/标题、观看日期和时长；**不显示来源**，也不按 `task`/`manual` 使用不同布局。所有记录都显示“修改观看日期”输入框 `testID="history-date-input-${entry.id}"`、“保存日期”`testID="history-save-date-${entry.id}"`和“删除记录”`testID="history-delete-${entry.id}"`。
-- 所有记录的删除按钮使用同一套交互：点击后原生 Alert 二次确认。**当前 App 0.1.1 的确认文案为**“删除后记录会消失；若这条记录来自任务完成，关联任务将恢复为待完成，已有计划需要重新排期”，未区分关联任务当前是否仍为 `done`，可能对 `pending`/`skipped`/`superseded` 或缺失任务过度承诺。后续（未实现）应改为“若关联任务当前仍为已完成，则恢复待完成；否则只删除历史记录，已有计划需要重新排期”。删除进行中按钮显示“删除中…”并禁用；任一历史写操作进行中，日期输入、保存、删除和补记控件均禁用。页面不能按来源隐藏删除入口。
+- 所有记录的删除按钮使用同一套交互：点击后原生 Alert 二次确认。**当前 App 0.2.0 的确认文案为**“删除后记录会消失；若这条记录来自任务完成，关联任务将恢复为待完成，已有计划需要重新排期”，未区分关联任务当前是否仍为 `done`，可能对 `pending`/`skipped`/`superseded` 或缺失任务过度承诺。后续（未实现）应改为“若关联任务当前仍为已完成，则恢复待完成；否则只删除历史记录，已有计划需要重新排期”。删除进行中按钮显示“删除中…”并禁用；任一历史写操作进行中，日期输入、保存、删除和补记控件均禁用。页面不能按来源隐藏删除入口。
 - 改期调用 `backend.history.updateDate(entry.id, watchedOn, entry.version)`；只改历史日期，不改任务或课程版本。删除调用 `backend.history.removeRecord(entry.id, entry.version)`，成功 data 为 `{removed:true,taskRestored:boolean}`：`taskRestored=true` 时提示“关联任务已恢复为待完成，已有计划需要重新排期”；`false` 时提示“记录已删除。已有计划需要重新排期以更新已看集。”，不声称任务状态发生变化。两种情况都不会自动重排。
 - 删除 task 记录只有在关联任务当前仍为 `done` 时才撤销完成：后端在同一事务恢复 `pending`、清空完成字段并递增任务版本；已归档计划中的 done 任务也一样。若任务已为 `pending`/`skipped`/`superseded` 或不存在，则只删除历史记录，返回 `taskRestored=false`；manual 删除同样返回 `false`。`INVALID_TASK_STATE` 不适用于 `removeRecord`；任意 task 状态均可删除，关联任务非 done 仅为 `taskRestored=false`，只有 `VERSION_CONFLICT` 才零写入。删除入口不得因 `source` 隐藏。
 
@@ -323,10 +323,10 @@
 - “第几集”改为 `Pressable` + `Modal` + `FlatList` 的本地单集目录选择，不新增目录存储；数据来自 `backend.courses.get(courseId).episodes`（已存 SQLite）。选择按钮 `testID="history-add-episode-input"`、当前值 `testID="history-add-episode-select"`、弹层 `testID="history-add-episode-modal"`、关闭 `testID="history-add-episode-close"`、每个单集选项 `testID="history-add-episode-option-${episode.id}"`。
 - 目录必须显示单集序号、标题和时长；`available=false` 或 `durationSec<=0` 的集禁用并显示“不可补记”。日期输入 `testID="history-add-date-input"`（`YYYY-MM-DD`），提交按钮“补记整集已看”`testID="history-add-button"`。
 - 只支持整集补记，不能填“看到第 X 秒”；日期不得晚于北京时间今天，后端还限制不早于 `2000-01-01`、集必须可用且时长 `>0`。日期提示文案为“不能晚于今天（北京时间：YYYY-MM-DD）。”；前端校验错误文案为“观看日期不能晚于今天（北京时间：YYYY-MM-DD）。”。
-- 提交调用 `backend.history.addManual(courseId, episodeId, watchedOn)`。同集已有完整记录时后端返回已有记录（可能是 task 记录），这是幂等 no-op。**当前 App 0.1.1 未区分新建与命中已有记录**：两种情况仍显示“已补记《课程》第 N 集”；后续（未实现）才要求提示“已存在整集记录”，不要显示成新建成功。
+- 提交调用 `backend.history.addManual(courseId, episodeId, watchedOn)`。同集已有完整记录时后端返回已有记录（可能是 task 记录），这是幂等 no-op。**当前 App 0.2.0 未区分新建与命中已有记录**：两种情况仍显示“已补记《课程》第 N 集”；后续（未实现）才要求提示“已存在整集记录”，不要显示成新建成功。
 - 补记成功提示必须包含“如已有生效计划，请回到学习计划重新排期以跳过已看集”。新增补记或删除记录只递增课程版本并置 `plan_stale`，不自动重排；删除 task 记录仅在关联任务仍 done 时恢复 pending，仍须用户重新预览/apply。
 - 整集基线只由 manual 完整 `[0,duration)` 记录派生；task 完成记录和 `positionSec` 不得让该集自动从计划中消失。
-- “补记页可选择所有本地课程”与“学习页课程分页/课程库”是两项独立能力：App 0.1.1 已实现多课程分页、课程库、课程刷新和公开收藏夹批量导入，以及独立的统计页；不代表导入/导出已实现。
+- “补记页可选择所有本地课程”与“学习页课程分页/课程库”是两项独立能力：App 0.2.0 已实现多课程分页、课程库、课程刷新和公开收藏夹批量导入，以及独立的统计页；不代表导入/导出已实现。
 
 **当前 testID 清单**：`history-calendar`、`history-prev-month`、`history-next-month`、`history-retry-load`、`history-day-${date}`、`history-entry`、`history-date-input-${entry.id}`、`history-save-date-${entry.id}`、`history-delete-${entry.id}`、`history-retry-courses`、`history-add-course-picker`、`history-add-course-option-${course.id}`、`history-add-episode-input`、`history-add-episode-select`、`history-add-episode-modal`、`history-add-episode-option-${episode.id}`、`history-add-episode-close`、`history-add-date-input`、`history-add-button`。
 
@@ -447,7 +447,7 @@ v1 不要放可用的“扫码登录”“退出登录”“检查登录状态�
 
 | 错误码 | 前端行为 |
 |---|---|
-| `VERSION_CONFLICT` | 当前 App 0.1.1：历史改期/删除只在对应卡片显示错误，不自动重拉，也不自动重新预览。后续（未实现）：弹窗“数据已更新”，重新拉详情/任务，保留输入并重新预览，使用新的 `expectedVersion`、`changeId` 和幂等键 |
+| `VERSION_CONFLICT` | 当前 App 0.2.0：历史改期/删除只在对应卡片显示错误，不自动重拉，也不自动重新预览。后续（未实现）：弹窗“数据已更新”，重新拉详情/任务，保留输入并重新预览，使用新的 `expectedVersion`、`changeId` 和幂等键 |
 | `PREVIEW_EXPIRED` | 关闭当前预览，提示重新预览；不能复用旧 `changeId` 或旧幂等键 |
 | `COVERAGE_MISMATCH` | 禁止 apply，显示“覆盖校验失败”，要求重新排期 |
 | `UNRESOLVED_OVERLAP` | 禁止 apply，显示冲突集，要求重新排期 |
@@ -537,7 +537,7 @@ HistoryRange: from, to, days[]
 ```
 
 - 改期/删除使用 `HistoryEntry.version`；`durationSec` 是记录区间长度，不是专注时长。
-- `source` 仅供后端任务状态判定与整集基线判定，UI 不展示来源。所有记录都有删除入口；删除 task 记录仅在关联任务仍 done 时恢复。补记返回已有记录时，当前 App 0.1.1 仍显示“已补记”；后续（未实现）才要求不显示为新增。
+- `source` 仅供后端任务状态判定与整集基线判定，UI 不展示来源。所有记录都有删除入口；删除 task 记录仅在关联任务仍 done 时恢复。补记返回已有记录时，当前 App 0.2.0 仍显示“已补记”；后续（未实现）才要求不显示为新增。
 
 ### Schedule preview / apply
 
@@ -615,17 +615,17 @@ ScheduleApply: kind, courseId, courseVersion, planId, targetDate, sourceDate,
 - [ ] `defer` 后刷新今天及相关日期，不把返回的目标 `task` 当作整条队列的完整快照。
 - [ ] 学习日历按北京时间显示 `history.get` 结果；月份切换、空日期、加载重试正确；所有记录不显示来源。
 - [ ] 所有历史记录均可改期和删除，后续（未实现）使用统一二次确认“若关联任务当前仍为已完成，则恢复待完成；否则只删除历史记录”；删除 task 记录后按 `taskRestored` 区分：done 恢复 true，pending/skipped/superseded/缺失任务为 false；已归档 done 也恢复。`INVALID_TASK_STATE` 不适用于 `removeRecord`；任意 task 状态均可删除，只有 `VERSION_CONFLICT` 才零写入。
-- [ ] （后续，未实现）删除确认文案按任务当前状态分支；当前 App 0.1.1 仍使用“若这条记录来自任务完成，关联任务将恢复为待完成”，不得视为已满足条件式确认要求。
+- [ ] （后续，未实现）删除确认文案按任务当前状态分支；当前 App 0.2.0 仍使用“若这条记录来自任务完成，关联任务将恢复为待完成”，不得视为已满足条件式确认要求。
 - [ ] 补记区可从 `backend.courses.list()` 的所有本地课程中选择；加载、无课程、列表/详情失败及忙碌状态都有可见反馈，列表失败可重试，重新选择课程可重试详情读取。
 - [ ] 补记单集目录显示单集序号、标题与时长；`available=false` 或 `durationSec<=0` 的集禁用并显示“不可补记”。
-- [ ] 整集补记只写 `[0,duration)`；补记/删除后提示重新排期，不自动重排；只有 `taskRestored=true` 才提示任务已恢复 pending。当前 App 0.1.1 对重复补记仍显示“已补记”；后续（未实现）才要求识别已有记录并提示“已存在整集记录”，不显示为新增。
+- [ ] 整集补记只写 `[0,duration)`；补记/删除后提示重新排期，不自动重排；只有 `taskRestored=true` 才提示任务已恢复 pending。当前 App 0.2.0 对重复补记仍显示“已补记”；后续（未实现）才要求识别已有记录并提示“已存在整集记录”，不显示为新增。
 - [ ] 删除仍为 done 的 task 历史并恢复 pending 后重新预览/apply，对应集重新进入计划；若 `taskRestored=false`，只表示删除历史，不得声称计划必然变化。
 - [ ] 整集基线只认 manual 完整记录；task 完成、`positionSec` 不会让该集自动跳过。
 - [ ] 计划预览与来源预览的总时长统一为 `h:mm:ss`，且不附总秒数。
 - [ ] 移动与整体重排语义分开：移动只重铺 pending 日期，不新建 PlanVersion、不改 `dailyEpisodes`；整体调整走重新排期。
 - [x] 删除课程明确说明“隐藏课程、保留历史”，并标示可从“已隐藏课程”恢复。
 - [ ] 深链失败有 HTTPS 和复制链接兜底。
-- [ ] （后续，未实现）`VERSION_CONFLICT` 后自动重拉详情/任务并重新预览；当前 App 0.1.1 的历史改期/删除仅在对应卡片显示错误，手动重试路径仍需保留。`PREVIEW_EXPIRED`、`COVERAGE_MISMATCH` 的恢复路径见错误表。
+- [ ] （后续，未实现）`VERSION_CONFLICT` 后自动重拉详情/任务并重新预览；当前 App 0.2.0 的历史改期/删除仅在对应卡片显示错误，手动重试路径仍需保留。`PREVIEW_EXPIRED`、`COVERAGE_MISMATCH` 的恢复路径见错误表。
 - [ ] 统计页（`stats-screen`）展示全部课程累计、本周、本月，以及每门可见课程的累计、本周、本月；空课程、零记录、加载失败和刷新状态均可见。
 - [ ] 统计只使用本地 `watch_records`，同课程同集区间并集去重并裁剪到集时长；隐藏课程完全排除；不得混入任务计划分钟、`positionSec` 或 B 站个人历史。
 - [ ] 统计不展示“精确专注时长”或学习效率评分；完成率、连续天数若未来接入，必须作为独立指标展示。

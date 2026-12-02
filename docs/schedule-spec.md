@@ -21,7 +21,7 @@
 - **ScheduledDate**：当前实际执行日期。加餐、移动（调整日期）、`defer` 和自动顺延 `catchUpOverdue` 都会修改它；它们都会重铺 active plan 的 pending 队列日期，但语义不同。
 - **PositionSec**：某集“续播位置”，单调递增，仅用于回到 B 站续播，不代表完成。
 - **Extra（加餐）**：用户显式给今天/下一工作日增加一次性 pending 容量的日期动作，不改变 `dailyEpisodes` 基准。
-- **Move（调整日期）**：用户长按 pending 任务卡片约 350ms 选中它，再在目标日期卡上点“移到这里”，直接 apply 把一个 pending 任务移到另一个工作日，并重铺目标日之后的 pending；不是终端 `skip`、`defer` 或重新排期。点按卡片不会触发移动；App 0.1.1 不提供手势移动、滑动框或移动确认层，`move` 后端契约本身不变。
+- **Move（调整日期）**：用户长按 pending 任务卡片约 350ms 选中它，再在目标日期卡上点“移到这里”，直接 apply 把一个 pending 任务移到另一个工作日，并重铺目标日之后的 pending；不是终端 `skip`、`defer` 或重新排期。点按卡片不会触发移动；App 0.2.0 不提供手势移动、滑动框或移动确认层，`move` 后端契约本身不变。
 - **WatchRecord（历史记录）**：`watch_records` 中的一条观看记录，来源为 `task`（完成任务自动写入）或 `manual`（用户手动整集补记）。
 - **Workday**：从开始日期起，排除每周休息日与 `skipDates` 后的日期。
 - **Overdue**：任务日期晚于截止日期，只出现在不可行预览中。
@@ -944,7 +944,7 @@ schedule 和历史服务的细分条件通过 `VALIDATION_FAILED.details.reason`
 
 ## 13. 统计口径
 
-### 13.1 本地观看用时（App 0.1.1 已实现）
+### 13.1 本地观看用时（App 0.2.0 已实现）
 
 - 只读 `watch_records`；不混入任务 `planned_minutes`、`episode_progress.position_sec`、B 站个人观看历史或远端数据。
 - 每条记录按 `[start_sec,end_sec)` 处理，并裁剪到所属 `episodes.duration_sec`；空区间、零时长或越界后无有效长度的记录不计。

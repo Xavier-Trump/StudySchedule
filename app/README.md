@@ -1,6 +1,6 @@
 # 考研学习规划 Android App
 
-版本 0.1.1（versionCode 9）。当前交付是 Expo SDK 58 + React Native 0.88 + TypeScript，
+版本 0.2.0（versionCode 10）。当前交付是 Expo SDK 58 + React Native 0.88 + TypeScript，
 后端与 UI 位于同一 JS 运行时，SQLite 使用 `expo-sqlite`。仅支持 Android。
 
 ## 当前页面与能力

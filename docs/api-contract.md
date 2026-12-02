@@ -566,7 +566,7 @@ type ScheduleApplyDTO = {
 `GET /health`
 
 ```json
-{ "ok": true, "data": { "version": "0.1.1", "dbOk": true, "bilibiliReachable": true } }
+{ "ok": true, "data": { "version": "0.2.0", "dbOk": true, "bilibiliReachable": true } }
 ```
 
 `GET /settings`、`PATCH /settings`
@@ -1058,9 +1058,9 @@ v1 设置中没有登录态、Cookie 或账号凭据字段；前端不要把“�
 - 只支持整集补记；不可用/零时长/异课程集返回 `VALIDATION_FAILED`（`reason="EPISODE_NOT_FOUND"`/`"EPISODE_UNAVAILABLE"`）。
 - `courseId` 可为历史补记课程下拉选中的任意本地课程，不限于主计划页当前编辑的课程；`episodeId` 必须属于该课程。
 - `watchedOn` 最早 `2000-01-01`，最晚上海今天；日期非法/越界返回 `VALIDATION_FAILED`。
-- 同集已有完整记录时返回已有记录（可能是 `task` 记录），不新增、不改日期、不递增课程版本。当前 App 0.1.1 未区分新建与幂等命中，仍显示“已补记”；后续（未实现）才要求提示“已存在整集记录”，不要重复展示为新增。
+- 同集已有完整记录时返回已有记录（可能是 `task` 记录），不新增、不改日期、不递增课程版本。当前 App 0.2.0 未区分新建与幂等命中，仍显示“已补记”；后续（未实现）才要求提示“已存在整集记录”，不要重复展示为新增。
 - 真正新增 manual 后课程 `version + 1`，有 active plan 时 `plan_stale=1`；写接口本身（同进程 `addManual`）不修改 tasks/plans。
-- App 0.1.1 在 `addManual` 成功后，若该课程存在 active plan，立即调用 `plans.replanWithActiveSettings(courseId)`（内部按生效参数 preview + apply），使今日及以后任务跳过已看集；自动重排失败时保留历史记录，提示用户回到学习计划手动重新排期。
+- App 0.2.0 在 `addManual` 成功后，若该课程存在 active plan，立即调用 `plans.replanWithActiveSettings(courseId)`（内部按生效参数 preview + apply），使今日及以后任务跳过已看集；自动重排失败时保留历史记录，提示用户回到学习计划手动重新排期。
 
 `backend.plans.replanWithActiveSettings(courseId)`
 
@@ -1618,7 +1618,7 @@ schedule 与 history 的细分拒绝条件通过 `VALIDATION_FAILED.details.reas
 - 分段分钟各自向上取整，合计可能比每日目标多 1–2 分钟，仅展示；不得把合计 `plannedMinutes` 当作 `DAILY_OVERLOAD` 判定依据，判定以服务端 `plannedSec` / `budgetSec` 为准。
 - `daily_episodes` 的时间合计只展示/提示，不构成第二硬约束；前端不得自行显示分钟型 `DAILY_OVERLOAD`。
 - `GLOBAL_DAILY_OVERLOAD`、`/calendar` 的 `globalOverloaded` 与本地超载警告均由后端计算；前端只展示，不得阻断预览/保存/加餐/移动/重排，也不得自动改动其他课程。
-- 更新/删除既有资源（单用户设置除外）带版本，所有写操作带幂等键。当前 App 0.1.1 的历史改期/删除遇到 `VERSION_CONFLICT` 时只在对应卡片显示错误，不自动重拉或重新预览；后续（未实现）才要求重新拉详情/任务并重新预览。
+- 更新/删除既有资源（单用户设置除外）带版本，所有写操作带幂等键。当前 App 0.2.0 的历史改期/删除遇到 `VERSION_CONFLICT` 时只在对应卡片显示错误，不自动重拉或重新预览；后续（未实现）才要求重新拉详情/任务并重新预览。
 - `changeId` 只用于一次成功 apply；仅在返回 `PREVIEW_EXPIRED` 或 `VERSION_CONFLICT` 时强制重新读取并重新预览，其他未提交的失败可按原参数重试同一 `changeId`。
 - 今日页只渲染日查询操作（逻辑契约 `GET /day/{date}`）的返回结果；不要自行按 active plan 拼接。
 - 今日区分别展示“待完成 N 集/个”（pending 计数）与“已完成 M 集/个”（`doneCount`）；`taskCount` 含历史完成记录，不得当作每日集数。

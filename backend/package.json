@@ -1,6 +1,6 @@
 {
   "name": "kaoyan-backend-m1a",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
   "description": "M1a read-only in-process backend for the study planner",
