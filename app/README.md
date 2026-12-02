@@ -1,6 +1,6 @@
 # 考研学习规划 Android App
 
-版本 0.2.0（versionCode 10）。当前交付是 Expo SDK 58 + React Native 0.88 + TypeScript，
+版本 0.2.1（versionCode 11）。当前交付是 Expo SDK 58 + React Native 0.88 + TypeScript，
 后端与 UI 位于同一 JS 运行时，SQLite 使用 `expo-sqlite`。仅支持 Android。
 
 ## 当前页面与能力
@@ -17,6 +17,13 @@
 打开 App、从后台回到前台且跨日，或进入“学习”页且跨日时，App 会先自动顺延逾期未完成的内容，再按顺延后的日期展示当天任务；手动“刷新今日任务”也会先执行一次顺延。调整日期操作若发现逾期未顺延，会先执行一次顺延并提示重新长按选中并选择新日期，不会自动重试。普通刷新只读取数据，不会改变排期。
 
 当前仍未交付：分钟和截止日期排期、进度续播、导入/导出、课程搜索/筛选与批量刷新。课程库已支持本地多课程选择与切换、公开收藏夹批量导入、单课刷新、软隐藏和隐藏课程恢复。
+
+## 前端代码结构
+
+- `App.tsx` 负责本地页面导航、工作区读取、来源解析与课程导入、课程切换、当前页面组合和滚动等 UI 编排；不自行计算计划或维护今日任务状态机。
+- `hooks/usePlanEditor.ts` 负责计划预览/apply、每天集数输入与步进器、计划错误，以及课程切换或任务刷新后的未应用预览失效；apply 前会拒绝 `coverageOk=false` 或 `courseId` 与当前课程不一致的预览。
+- `hooks/useTodayTasks.ts` 负责 complete/defer、自动顺延、顺序缺口恢复、视频打开、今日/顺序提示和工作台刷新 token。
+- 两个 hook 需要互相回调，`App.tsx` 在 `useLayoutEffect` 中把 `usePlanEditor.resetPlanFlow` 与 `invalidateUnappliedPreview` 赋给 ref，供 `useTodayTasks` 桥接调用，避免循环依赖；页面不复制 hook 内的业务状态。
 
 ## 开发运行
 
@@ -38,10 +45,14 @@ npm run android
 ## 检查与构建
 
 ```powershell
-npx tsc --noEmit
+npm run check
 npx expo config --type public
 npx expo export --platform android --output-dir .latest-export
 ```
+
+`npm run check` 依次执行 `tsc --noEmit` 和 Jest。仓库根目录的统一门禁是
+`.\scripts\check.ps1`；该脚本会运行 App 检查以及后端、`planner-core`、参考规划器测试，
+带 `-WithExport` 时再执行 Expo Android 导出。
 
 本轮验收 APK 使用 `app/android` 的 Gradle release 变体构建：
 

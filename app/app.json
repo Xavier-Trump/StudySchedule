@@ -2,13 +2,13 @@
   "expo": {
     "name": "考研学习规划",
     "slug": "kaoyan-study-planner",
-    "version": "0.2.0",
+    "version": "0.2.1",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "platforms": ["android"],
     "android": {
       "package": "com.kaoyan.studyplanner",
-      "versionCode": 10,
+      "versionCode": 11,
       "allowBackup": false,
       "blockedPermissions": [
         "android.permission.READ_EXTERNAL_STORAGE",

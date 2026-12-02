@@ -315,6 +315,10 @@ test("apply 拒绝 course version 变化与跨日预览", () => {
       () => backend.plans.apply(versionPreview.changeId),
       "VERSION_CONFLICT",
     );
+    expectCode(
+      () => backend.plans.apply(versionPreview.changeId),
+      "PREVIEW_EXPIRED",
+    );
 
     const crossDayPreview = backend.plans.preview(COURSE_ID);
     current = new Date("2026-11-26T04:00:00.000Z");
@@ -324,7 +328,12 @@ test("apply 拒绝 course version 变化与跨日预览", () => {
     );
 
     const ttlPreview = backend.plans.preview(COURSE_ID);
-    current = new Date("2026-11-26T04:11:00.000Z");
+    current = new Date("2026-11-26T04:10:00.000Z");
+    expectCode(
+      () => backend.plans.apply(ttlPreview.changeId),
+      "PREVIEW_EXPIRED",
+    );
+    current = new Date("2026-11-26T04:00:00.000Z");
     expectCode(
       () => backend.plans.apply(ttlPreview.changeId),
       "PREVIEW_EXPIRED",

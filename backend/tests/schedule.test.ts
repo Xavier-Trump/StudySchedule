@@ -898,6 +898,10 @@ test("旧 courseVersion 返回 VERSION_CONFLICT，任务变化使预览 PREVIEW_
     assert.deepEqual(allTaskRows(staleDriver, staleCourse), tasksBeforeApply);
     assert.deepEqual(courseRow(staleDriver, staleCourse), courseBeforeApply);
     assert.deepEqual(eventRows(staleDriver), []);
+    expectCode(
+      () => service.apply(preview.changeId, 1),
+      "PREVIEW_EXPIRED",
+    );
   } finally {
     staleDriver.close();
   }
@@ -974,7 +978,8 @@ test("任一任务条件更新失败时 VERSION_CONFLICT 并回滚整次 apply",
     assert.deepEqual(eventRows(driver), []);
 
     driver.exec("DROP TRIGGER block_second_task");
-    const applied = service.apply(preview.changeId, 1);
+    const retryPreview = service.previewExtra(courseId, 1);
+    const applied = service.apply(retryPreview.changeId, 1);
     assert.ok(applied.affectedTaskCount > 0);
     assert.equal(courseRow(driver, courseId)?.version, 2);
   } finally {

@@ -1,0 +1,301 @@
+import {
+  act,
+  renderHook,
+  waitFor,
+} from "@testing-library/react-native";
+import { useState } from "react";
+
+import type {
+  BackendServices,
+  DayView,
+  PlanApplyDTO,
+  PlanPreviewDTO,
+} from "../../backend/src/index.ts";
+import {
+  usePlanEditor,
+  type UsePlanEditorOptions,
+} from "../hooks/usePlanEditor.ts";
+import {
+  makeCourseDetail,
+  makeCourseSummary,
+  makeDayView,
+  makePlanApply,
+  makePlanPreview,
+  makeWorkspace,
+} from "../test/fixtures.ts";
+
+interface PlanBackendOptions {
+  preview?: PlanPreviewDTO;
+  applyResult?: PlanApplyDTO;
+  day?: DayView;
+  previewError?: Error;
+  applyError?: Error;
+  dayError?: Error;
+}
+
+function planBackend(options: PlanBackendOptions = {}) {
+  const preview = jest.fn(async () => {
+    if (options.previewError) throw options.previewError;
+    return options.preview ?? makePlanPreview();
+  });
+  const apply = jest.fn(async () => {
+    if (options.applyError) throw options.applyError;
+    return options.applyResult ?? makePlanApply();
+  });
+  const getDay = jest.fn(async (date: string) => {
+    if (options.dayError) throw options.dayError;
+    return options.day ?? makeDayView(date);
+  });
+  const getCourse = jest.fn(async (courseId: string) =>
+    makeCourseDetail(courseId),
+  );
+  const listCourses = jest.fn(async () => [
+    makeCourseSummary("course-a"),
+  ]);
+  const backend = {
+    plans: { preview, apply },
+    day: { get: getDay },
+    courses: { get: getCourse, list: listCourses },
+  } as unknown as BackendServices;
+
+  return {
+    backend,
+    preview,
+    apply,
+    getDay,
+    getCourse,
+    listCourses,
+  };
+}
+
+interface HarnessOptions {
+  backend: BackendServices;
+  initialText?: string;
+  onTodayError?: (error: unknown) => void;
+  onUpdateWorkspace?: (patch: unknown) => void;
+}
+
+function useHarness({
+  backend,
+  initialText = "2",
+  onTodayError = () => undefined,
+  onUpdateWorkspace = () => undefined,
+}: HarnessOptions) {
+  const [workspace, setWorkspace] = useState(() =>
+    makeWorkspace(backend, {
+      courses: [makeCourseSummary("course-a")],
+      course: makeCourseDetail("course-a"),
+    }),
+  );
+  const [dailyEpisodesText, setDailyEpisodesText] =
+    useState(initialText);
+  const [busyKey, setBusyKey] =
+    useState<UsePlanEditorOptions["busyKey"]>(null);
+  const [todayError, setTodayErrorState] = useState<unknown>(null);
+
+  const editor = usePlanEditor({
+    workspace,
+    dailyEpisodesText,
+    setDailyEpisodesText,
+    busyKey,
+    setBusyKey,
+    setTodayError: (error) => {
+      setTodayErrorState(error);
+      onTodayError(error);
+    },
+    updateWorkspace: (patch) => {
+      onUpdateWorkspace(patch);
+      setWorkspace((current) => ({ ...current, ...patch }));
+    },
+  });
+
+  return {
+    editor,
+    dailyEpisodesText,
+    setDailyEpisodesText,
+    busyKey,
+    todayError,
+    setWorkspace,
+  };
+}
+
+test("非法集数在本地报错且不请求计划预览", async () => {
+  const { backend, preview } = planBackend();
+  const { result } = await renderHook(() =>
+    useHarness({ backend, initialText: "0" }),
+  );
+
+  await act(async () => {
+    await result.current.editor.previewPlan();
+  });
+
+  expect(preview).not.toHaveBeenCalled();
+  expect(result.current.editor.planError).toEqual({
+    code: "VALIDATION_FAILED",
+    message: "每天集数必须是 1–10 的整数。",
+  });
+});
+
+test("预览使用当前集数，输入变化会丢弃旧预览", async () => {
+  const preview = makePlanPreview({ changeId: "change-preview" });
+  const { backend, preview: previewRequest } = planBackend({ preview });
+  const { result } = await renderHook(() =>
+    useHarness({ backend, initialText: "3" }),
+  );
+
+  await act(async () => {
+    await result.current.editor.previewPlan();
+  });
+
+  expect(previewRequest).toHaveBeenCalledWith("course-a", {
+    dailyEpisodes: 3,
+  });
+  expect(result.current.editor.planPreview?.changeId).toBe(
+    "change-preview",
+  );
+  expect(result.current.busyKey).toBeNull();
+
+  await act(async () => {
+    result.current.editor.changeDailyEpisodesText("2");
+  });
+
+  expect(result.current.editor.planPreview).toBeNull();
+  expect(result.current.editor.planError).toBeNull();
+});
+
+test("应用预览成功后刷新工作区并保留应用结果", async () => {
+  const applyResult = makePlanApply({
+    planId: "plan-applied",
+    taskCount: 6,
+  });
+  const { backend, apply, getDay, getCourse, listCourses } =
+    planBackend({ applyResult });
+  const onUpdateWorkspace = jest.fn();
+  const { result } = await renderHook(() =>
+    useHarness({ backend, onUpdateWorkspace }),
+  );
+
+  await act(async () => {
+    await result.current.editor.previewPlan();
+  });
+  await act(async () => {
+    await result.current.editor.applyPlan();
+  });
+
+  expect(apply).toHaveBeenCalledWith("change-a");
+  expect(getDay).toHaveBeenCalledTimes(1);
+  expect(getCourse).toHaveBeenCalledWith("course-a");
+  expect(listCourses).toHaveBeenCalledTimes(1);
+  expect(onUpdateWorkspace).toHaveBeenCalledWith(
+    expect.objectContaining({
+      day: expect.objectContaining({ date: expect.any(String) }),
+      course: expect.objectContaining({ id: "course-a" }),
+    }),
+  );
+  expect(result.current.editor.planApplyResult).toEqual(applyResult);
+  expect(result.current.editor.planPreviewApplied).toBe(true);
+  expect(result.current.editor.planPreview).toBeNull();
+  expect(result.current.editor.planError).toBeNull();
+  expect(result.current.busyKey).toBeNull();
+});
+
+test("覆盖校验未通过的预览不能应用", async () => {
+  const preview = makePlanPreview({ coverageOk: false });
+  const { backend, apply } = planBackend({ preview });
+  const { result } = await renderHook(() =>
+    useHarness({ backend }),
+  );
+
+  await act(async () => {
+    await result.current.editor.previewPlan();
+  });
+  await act(async () => {
+    await result.current.editor.applyPlan();
+  });
+
+  expect(apply).not.toHaveBeenCalled();
+  expect(result.current.editor.planPreview).toEqual(preview);
+  expect(result.current.editor.planApplyResult).toBeNull();
+  expect(result.current.busyKey).toBeNull();
+});
+
+test("课程切换瞬间的旧课程预览不能应用", async () => {
+  const preview = makePlanPreview({ courseId: "course-b" });
+  const { backend, apply } = planBackend({ preview });
+  const { result } = await renderHook(() =>
+    useHarness({ backend }),
+  );
+
+  await act(async () => {
+    await result.current.editor.previewPlan();
+  });
+  await act(async () => {
+    await result.current.editor.applyPlan();
+  });
+
+  expect(apply).not.toHaveBeenCalled();
+  expect(result.current.editor.planPreview).toBeNull();
+  expect(result.current.editor.planApplyResult).toBeNull();
+  expect(result.current.busyKey).toBeNull();
+});
+
+test("任务变化只丢弃未应用预览；应用刷新失败写入今日错误", async () => {
+  const { backend } = planBackend({
+    dayError: new Error("day unavailable"),
+  });
+  const onTodayError = jest.fn();
+  const { result } = await renderHook(() =>
+    useHarness({ backend, onTodayError }),
+  );
+
+  await act(async () => {
+    await result.current.editor.previewPlan();
+  });
+  expect(result.current.editor.planPreview).not.toBeNull();
+
+  await act(async () => {
+    result.current.editor.invalidateUnappliedPreview();
+  });
+  expect(result.current.editor.planPreview).toBeNull();
+
+  await act(async () => {
+    await result.current.editor.previewPlan();
+  });
+  await act(async () => {
+    await result.current.editor.applyPlan();
+  });
+
+  await waitFor(() => {
+    expect(onTodayError).toHaveBeenCalledWith({
+      code: "Error",
+      message: "计划已应用，但刷新今日数据失败：day unavailable",
+    });
+  });
+  expect(result.current.editor.planPreviewApplied).toBe(true);
+  expect(result.current.editor.planApplyResult?.planId).toBe(
+    "plan-a",
+  );
+});
+
+test("切换课程自动清空计划和预览状态", async () => {
+  const { backend } = planBackend();
+  const { result } = await renderHook(() => useHarness({ backend }));
+
+  await act(async () => {
+    await result.current.editor.previewPlan();
+  });
+  expect(result.current.editor.planPreview).not.toBeNull();
+
+  await act(async () => {
+    result.current.setWorkspace((current) => ({
+      ...current,
+      course: makeCourseDetail("course-b"),
+    }));
+  });
+
+  await waitFor(() => {
+    expect(result.current.editor.planPreview).toBeNull();
+    expect(result.current.editor.planError).toBeNull();
+    expect(result.current.editor.planApplyResult).toBeNull();
+  });
+});

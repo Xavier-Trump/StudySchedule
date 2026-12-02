@@ -1,6 +1,5 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { createBackend } from "../src/index.ts";
 import { BackendError } from "../src/errors.ts";
 import { getSequenceGap } from "../src/services/tasks.ts";
@@ -83,6 +82,16 @@ interface CatchUpCourseSpec {
   skipDates?: string[];
   episodes: CatchUpEpisodeSpec[];
   tasks: CatchUpTaskSpec[];
+}
+
+interface QueueWriteScenario {
+  name: string;
+  eventType: "defer" | "auto_defer" | "sequence_restore";
+  prepare(driver: TestDriver): {
+    planId: string;
+    run: () => void;
+  };
+  eventRows(driver: TestDriver): DeferEventRow[];
 }
 
 function expectCode(fn: () => unknown, code: string): void {
@@ -370,6 +379,97 @@ function seedSequenceRepairFixture(driver: TestDriver): TestBackend {
     ],
   });
   return createBackend(driver, { now: () => new Date(NOW) });
+}
+
+const QUEUE_WRITE_SCENARIOS: QueueWriteScenario[] = [
+  {
+    name: "defer",
+    eventType: "defer",
+    eventRows: deferEventRows,
+    prepare(driver) {
+      const { backend, applied } = createDeferFixture(driver);
+      return {
+        planId: applied.planId,
+        run: () => {
+          const target = taskForEpisode(backend, DEFER_TODAY, "ep1");
+          backend.tasks.defer(target.id, target.version);
+        },
+      };
+    },
+  },
+  {
+    name: "catch-up",
+    eventType: "auto_defer",
+    eventRows: autoDeferEventRows,
+    prepare(driver) {
+      seedCatchUpCourse(driver, {
+        courseId: CATCH_UP_COURSE_ID,
+        planId: CATCH_UP_PLAN_ID,
+        dailyEpisodes: 2,
+        episodes: [
+          { id: "ep_a", ordinal: 1 },
+          { id: "ep_b", ordinal: 2 },
+        ],
+        tasks: [
+          {
+            id: "task_a",
+            episodeId: "ep_a",
+            scheduledDate: CATCH_UP_DAY_TWO,
+          },
+          {
+            id: "task_b",
+            episodeId: "ep_b",
+            scheduledDate: CATCH_UP_TODAY,
+          },
+        ],
+      });
+      const backend = createBackend(driver, {
+        now: () => new Date(NOW),
+      });
+      return {
+        planId: CATCH_UP_PLAN_ID,
+        run: () => {
+          backend.tasks.catchUpOverdue();
+        },
+      };
+    },
+  },
+  {
+    name: "sequence restore",
+    eventType: "sequence_restore",
+    eventRows: sequenceRestoreEventRows,
+    prepare(driver) {
+      const backend = seedSequenceRepairFixture(driver);
+      return {
+        planId: SEQUENCE_PLAN_ID,
+        run: () => {
+          backend.tasks.restoreSequenceGap("seq_t3", 1);
+        },
+      };
+    },
+  },
+];
+
+function pendingTaskStates(
+  driver: TestDriver,
+  planId: string,
+): Map<string, PendingTaskStateRow> {
+  return new Map(
+    pendingTaskRows(driver, planId).map((row) => [row.id, row]),
+  );
+}
+
+function changedTaskIds(
+  before: ReadonlyMap<string, PendingTaskStateRow>,
+  after: ReadonlyMap<string, PendingTaskStateRow>,
+): string[] {
+  return [...before.values()]
+    .filter(
+      (row) =>
+        after.get(row.id)?.scheduled_date !== row.scheduled_date,
+    )
+    .map((row) => row.id)
+    .sort();
 }
 
 test("complete 乐观锁更新、幂等返回且不改 episode_progress", () => {
@@ -2365,111 +2465,6 @@ test("catch-up 的 auto_defer 事件写入失败时回滚全部计划", () => {
   }
 });
 
-test("App 调用 catch-up 并使用返回的 today 读取当天视图", () => {
-  const workspaceSource = readFileSync(
-    new URL("../../app/hooks/useWorkspace.ts", import.meta.url),
-    "utf8",
-  );
-  const readStart = workspaceSource.indexOf(
-    "export async function catchUpAndReadWorkspace(",
-  );
-  const readEnd = workspaceSource.indexOf("export function toUiError(");
-  assert.ok(readStart >= 0);
-  assert.ok(readEnd > readStart);
-  const readBody = workspaceSource.slice(readStart, readEnd);
-  const readCatchUpIndex = readBody.indexOf(
-    "backend.tasks.catchUpOverdue()",
-  );
-  assert.ok(readCatchUpIndex >= 0);
-  assert.ok(readCatchUpIndex < readBody.indexOf("readWorkspaceWithSession("));
-  assert.ok(readBody.includes("catchUp.today"));
-  assert.equal(readBody.includes("shanghaiToday("), false);
-  const sessionReadStart = workspaceSource.indexOf(
-    "async function readWorkspaceWithSession(",
-  );
-  const sessionReadEnd = workspaceSource.indexOf(
-    "export async function readWorkspace(",
-  );
-  assert.ok(sessionReadStart >= 0);
-  assert.ok(sessionReadEnd > sessionReadStart);
-  const sessionReadBody = workspaceSource.slice(
-    sessionReadStart,
-    sessionReadEnd,
-  );
-  assert.equal(sessionReadBody.includes("catchUpOverdue("), false);
-  assert.ok(sessionReadBody.includes(".settings.get("));
-  assert.ok(sessionReadBody.includes(".courses.list("));
-  assert.ok(sessionReadBody.includes(".day.get(today)"));
-
-  const appSource = readFileSync(
-    new URL("../../app/App.tsx", import.meta.url),
-    "utf8",
-  );
-  const refreshStart = appSource.indexOf("async function refreshToday()");
-  const refreshEnd = appSource.indexOf(
-    "async function handleCatchUpRequired",
-  );
-  const updateStart = appSource.indexOf("async function updateTask(");
-  const openVideoStart = appSource.indexOf("async function openVideo(");
-  assert.ok(refreshStart >= 0);
-  assert.ok(refreshEnd > refreshStart);
-  assert.ok(updateStart > refreshStart);
-  assert.ok(openVideoStart > updateStart);
-  const refreshBody = appSource.slice(refreshStart, refreshEnd);
-  const updateBody = appSource.slice(updateStart, openVideoStart);
-  const refreshCatchUpIndex = refreshBody.indexOf(
-    "backend.tasks.catchUpOverdue()",
-  );
-  assert.ok(refreshCatchUpIndex >= 0);
-  assert.ok(refreshCatchUpIndex < refreshBody.indexOf(".day.get("));
-  assert.ok(refreshBody.includes("day.get(catchUp.today)"));
-  assert.equal(refreshBody.includes("shanghaiToday("), false);
-  assert.equal(
-    (refreshBody.match(/catchUpOverdue\(/g) ?? []).length,
-    1,
-  );
-
-  const updateCatchUpIndex = updateBody.indexOf(
-    "backend.tasks.catchUpOverdue()",
-  );
-  assert.ok(updateCatchUpIndex >= 0);
-  assert.ok(updateCatchUpIndex > updateBody.indexOf(".tasks.complete("));
-  assert.ok(updateCatchUpIndex > updateBody.indexOf(".tasks.defer("));
-  assert.ok(updateCatchUpIndex < updateBody.indexOf(".day.get("));
-  assert.ok(updateBody.includes("catchUp?.today"));
-  assert.ok(updateBody.includes("day.get(dayDate)"));
-  assert.ok(
-    updateBody.indexOf("catchUpError = toUiError(error)") <
-      updateBody.indexOf(".day.get("),
-  );
-  assert.ok(updateBody.includes("if (day) {"));
-  assert.ok(updateBody.includes("if (day) patch.day = day"));
-  assert.ok(updateBody.includes("updateWorkspace(patch)"));
-  assert.equal(
-    (updateBody.match(/shanghaiToday\(/g) ?? []).length,
-    1,
-  );
-  assert.ok(updateBody.includes("任务已保存，但"));
-  assert.ok(updateBody.includes("自动顺延失败：${catchUpError.message}"));
-  assert.ok(updateBody.includes("刷新今日任务失败：${dayError.message}"));
-  assert.ok(
-    updateBody.indexOf("setTodayError(toUiError(error));") <
-      updateCatchUpIndex,
-  );
-  assert.equal(
-    (updateBody.match(/catchUpOverdue\(/g) ?? []).length,
-    1,
-  );
-  assert.equal(
-    (appSource.match(/catchUpOverdue\(/g) ?? []).length,
-    3,
-  );
-  assert.equal(
-    (workspaceSource.match(/catchUpOverdue\(/g) ?? []).length,
-    1,
-  );
-});
-
 test("sequence gap 在正常顺序下不产生提示", () => {
   const driver = createTestDb();
   try {
@@ -3082,96 +3077,72 @@ test("restoreSequenceGap 的事件写入失败会回滚任务更新", () => {
   }
 });
 
-test("App 顺序缺口提示走显式 restore 并刷新课程与看板", () => {
-  const appSource = readFileSync(
-    new URL("../../app/App.tsx", import.meta.url),
-    "utf8",
-  );
-  const requestStart = appSource.indexOf(
-    "function requestSequenceRestore(",
-  );
-  const restoreStart = appSource.indexOf(
-    "async function restoreSequenceGap(",
-  );
-  const returnStart = appSource.indexOf("\n  return (", restoreStart);
-  assert.ok(requestStart >= 0);
-  assert.ok(restoreStart > requestStart);
-  assert.ok(returnStart > restoreStart);
-  const requestBody = appSource.slice(requestStart, restoreStart);
-  const restoreBody = appSource.slice(restoreStart, returnStart);
-  assert.ok(requestBody.includes("Alert.alert("));
-  assert.ok(requestBody.includes("void restoreSequenceGap(gap);"));
-  assert.ok(
-    restoreBody.includes(
-      "backend.tasks.restoreSequenceGap(",
-    ),
-  );
-  assert.equal(
-    restoreBody.includes("backend.tasks.defer("),
-    false,
-  );
-  assert.ok(restoreBody.includes("await refreshWorkspace();"));
-  assert.ok(
-    restoreBody.includes(
-      "setWorkbenchRefreshToken((value) => value + 1);",
-    ),
-  );
+test("defer / catch-up / restore 统一只为实际改期任务写事件", () => {
+  for (const scenario of QUEUE_WRITE_SCENARIOS) {
+    const driver = createTestDb();
+    try {
+      const prepared = scenario.prepare(driver);
+      const before = pendingTaskStates(driver, prepared.planId);
+      prepared.run();
+      const after = pendingTaskStates(driver, prepared.planId);
+      const expectedTaskIds = changedTaskIds(before, after);
+      assert.ok(
+        expectedTaskIds.length > 0,
+        `${scenario.name} fixture must move at least one task`,
+      );
+      assert.ok(
+        expectedTaskIds.length < before.size,
+        `${scenario.name} fixture must retain one unchanged task`,
+      );
 
-  const bannerStart = appSource.indexOf(
-    'testID="sequence-gap-banner"',
-  );
-  const staleStart = appSource.indexOf(
-    "{workspace.course.planStale ?",
-    bannerStart,
-  );
-  assert.ok(bannerStart >= 0);
-  assert.ok(staleStart > bannerStart);
-  const bannerBody = appSource.slice(bannerStart, staleStart);
-  assert.ok(
-    bannerBody.includes('testID="sequence-gap-restore-button"'),
-  );
-  assert.ok(
-    bannerBody.includes('testID="sequence-gap-replan-button"'),
-  );
-  assert.ok(
-    bannerBody.includes(
-      "从第 ${workspace.course.sequenceGap.earlierEpisodeIndex} 集继续",
-    ),
-  );
-  assert.ok(bannerBody.includes("void previewPlan();"));
-  assert.ok(
-    appSource.includes(
-      'testID="task-defer-button"',
-    ),
-  );
-  assert.ok(appSource.includes("backend.tasks.defer("));
+      const events = scenario.eventRows(driver);
+      assert.deepEqual(
+        events.map((event) => String(event.task_id)).sort(),
+        expectedTaskIds,
+        `${scenario.name} events must match changed tasks`,
+      );
+      assert.equal(
+        events.every((event) => event.type === scenario.eventType),
+        true,
+      );
+    } finally {
+      driver.close();
+    }
+  }
+});
 
-  const updateStart = appSource.indexOf("async function updateTask(");
-  const openVideoStart = appSource.indexOf("async function openVideo(");
-  assert.ok(updateStart >= 0);
-  assert.ok(openVideoStart > updateStart);
-  const updateBody = appSource.slice(updateStart, openVideoStart);
-  const catchUpIndex = updateBody.indexOf(
-    "backend.tasks.catchUpOverdue()",
-  );
-  assert.ok(catchUpIndex >= 0);
-  assert.ok(
-    updateBody.indexOf("backend.courses.get(") > catchUpIndex,
-  );
-  assert.ok(updateBody.includes("刷新当前课程失败"));
-  assert.ok(updateBody.includes("任务已保存，但"));
+test("defer / catch-up / restore 统一在事件写入失败时回滚", () => {
+  for (const scenario of QUEUE_WRITE_SCENARIOS) {
+    const driver = createTestDb();
+    try {
+      const prepared = scenario.prepare(driver);
+      const tasksBefore = driver
+        .prepare("SELECT * FROM tasks ORDER BY id")
+        .all<Record<string, unknown>>();
+      driver.exec(`
+        CREATE TRIGGER block_${scenario.eventType}_events
+        BEFORE INSERT ON task_events
+        WHEN NEW.type = '${scenario.eventType}'
+        BEGIN
+          SELECT RAISE(IGNORE);
+        END;
+      `);
 
-  const workbenchSource = readFileSync(
-    new URL(
-      "../../app/components/ScheduleWorkbench.tsx",
-      import.meta.url,
-    ),
-    "utf8",
-  );
-  assert.ok(workbenchSource.includes("refreshToken: number;"));
-  assert.ok(
-    workbenchSource.includes(
-      "[activePlanId, loadBoard, refreshToken]",
-    ),
-  );
+      expectCode(prepared.run, "VERSION_CONFLICT");
+      assert.deepEqual(
+        driver
+          .prepare("SELECT * FROM tasks ORDER BY id")
+          .all<Record<string, unknown>>(),
+        tasksBefore,
+        `${scenario.name} must roll back task updates`,
+      );
+      assert.deepEqual(
+        scenario.eventRows(driver),
+        [],
+        `${scenario.name} must leave no partial events`,
+      );
+    } finally {
+      driver.close();
+    }
+  }
 });

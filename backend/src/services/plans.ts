@@ -26,9 +26,12 @@ import type {
   Warning,
   WarningCode,
 } from "../types.ts";
+import {
+  createPreviewTokenStore,
+  PREVIEW_TOKEN_TTL_MS,
+} from "./previewTokenStore.ts";
 import { getSettings } from "./settings.ts";
 
-const PREVIEW_TTL_MS = 10 * 60 * 1000;
 const POSITION_POLICY = "replan_full" as const;
 const RESCHEDULE_REASON = "reschedule";
 
@@ -122,8 +125,6 @@ interface StoredPreview {
   courseId: string;
   courseVersion: number;
   previewDate: string;
-  expiresAtMs: number;
-  consumed: boolean;
   params: DailyEpisodesParams;
   basePlanId: string | null;
   basePlanVersion: number | null;
@@ -852,16 +853,10 @@ export function createPlansService(
   driver: SqliteDriver,
   now: () => Date,
 ): PlansService {
-  const previews = new Map<string, StoredPreview>();
-  let sequence = 0;
-
-  function prunePreviews(nowMs: number): void {
-    for (const [changeId, token] of previews) {
-      if (token.consumed || nowMs > token.expiresAtMs) {
-        previews.delete(changeId);
-      }
-    }
-  }
+  const previews = createPreviewTokenStore<StoredPreview>({
+    prefix: "chg_",
+    ttlMs: PREVIEW_TOKEN_TTL_MS,
+  });
 
   function preview(
     courseId: string,
@@ -887,21 +882,20 @@ export function createPlansService(
     const nextPlanVersion = loadNextPlanVersion(driver, courseId);
     const inputFingerprint = buildInputFingerprint(courseInput);
 
-    prunePreviews(nowMs);
-    sequence += 1;
-    const changeId = `chg_${nowMs.toString(36)}_${sequence}`;
-    previews.set(changeId, {
-      courseId,
-      courseVersion: Number(courseRow.version),
-      previewDate,
-      expiresAtMs: nowMs + PREVIEW_TTL_MS,
-      consumed: false,
-      params: cloneParams(params),
-      basePlanId: activePlan?.id ?? null,
-      basePlanVersion: activePlan?.version ?? null,
-      nextPlanVersion,
-      inputFingerprint,
-    });
+    previews.prune(nowMs);
+    const changeId = previews.issue(
+      {
+        courseId,
+        courseVersion: Number(courseRow.version),
+        previewDate,
+        params: cloneParams(params),
+        basePlanId: activePlan?.id ?? null,
+        basePlanVersion: activePlan?.version ?? null,
+        nextPlanVersion,
+        inputFingerprint,
+      },
+      nowMs,
+    );
 
     return buildPreviewDTO(
       changeId,
@@ -921,16 +915,15 @@ export function createPlansService(
     if (typeof changeId !== "string" || changeId.trim() === "") {
       fail("PREVIEW_EXPIRED", "预览凭证缺失，请重新预览");
     }
-    const token = previews.get(changeId);
-    if (!token || token.consumed) {
-      fail("PREVIEW_EXPIRED", "预览凭证不存在、已使用或已失效");
-    }
-    token.consumed = true;
-
     const nowDate = now();
     const nowMs = nowDate.getTime();
-    if (nowMs > token.expiresAtMs) {
-      fail("PREVIEW_EXPIRED", "预览已超过 10 分钟，请重新预览");
+    const tokenExisted = previews.hasStored(changeId);
+    const token = previews.consume(changeId, nowMs);
+    if (!token) {
+      if (tokenExisted) {
+        fail("PREVIEW_EXPIRED", "预览已超过 10 分钟，请重新预览");
+      }
+      fail("PREVIEW_EXPIRED", "预览凭证不存在、已使用或已失效");
     }
     const today = shanghaiToday(nowDate);
     if (today !== token.previewDate) {

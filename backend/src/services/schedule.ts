@@ -14,6 +14,10 @@ import {
   type QueueCalendar,
   type QueueTask,
 } from "./queue.ts";
+import {
+  createPreviewTokenStore,
+  PREVIEW_TOKEN_TTL_MS,
+} from "./previewTokenStore.ts";
 import { getGlobalDailyMinutesWarning } from "./settings.ts";
 import {
   loadTaskRowsInRange,
@@ -21,7 +25,6 @@ import {
 } from "./taskRows.ts";
 import { globalDailyOverloadDetails } from "./warnings.ts";
 
-const PREVIEW_TTL_MS = 10 * 60 * 1000;
 const MIN_EXTRA_COUNT = 1;
 const MAX_EXTRA_COUNT = 50;
 
@@ -212,8 +215,6 @@ interface StoredPreview {
   courseVersion: number;
   basePlanId: string;
   previewDate: string;
-  expiresAtMs: number;
-  consumed: boolean;
   operation: PreviewOperation;
   inputFingerprint: string;
   inputContentFingerprint: string;
@@ -1096,16 +1097,10 @@ export function createScheduleService(
   driver: SqliteDriver,
   now: () => Date = () => new Date(),
 ): ScheduleService {
-  const previews = new Map<string, StoredPreview>();
-  let sequence = 0;
-
-  function prunePreviews(nowMs: number): void {
-    for (const [changeId, token] of previews) {
-      if (token.consumed || nowMs >= token.expiresAtMs) {
-        previews.delete(changeId);
-      }
-    }
-  }
+  const previews = createPreviewTokenStore<StoredPreview>({
+    prefix: "schg_",
+    ttlMs: PREVIEW_TOKEN_TTL_MS,
+  });
 
   function storePreview(
     computed: ComputedSchedule,
@@ -1113,22 +1108,21 @@ export function createScheduleService(
     nowMs: number,
     inputContentFingerprint: string,
   ): string {
-    prunePreviews(nowMs);
-    sequence += 1;
-    const changeId = `schg_${nowMs.toString(36)}_${sequence}`;
-    previews.set(changeId, {
-      kind: computed.kind,
-      courseId: computed.courseId,
-      courseVersion: computed.courseVersion,
-      basePlanId: computed.planId,
-      previewDate: computed.previewDate,
-      expiresAtMs: nowMs + PREVIEW_TTL_MS,
-      consumed: false,
-      operation,
-      inputFingerprint: computed.inputFingerprint,
-      inputContentFingerprint,
-      resultFingerprint: computed.resultFingerprint,
-    });
+    previews.prune(nowMs);
+    const changeId = previews.issue(
+      {
+        kind: computed.kind,
+        courseId: computed.courseId,
+        courseVersion: computed.courseVersion,
+        basePlanId: computed.planId,
+        previewDate: computed.previewDate,
+        operation,
+        inputFingerprint: computed.inputFingerprint,
+        inputContentFingerprint,
+        resultFingerprint: computed.resultFingerprint,
+      },
+      nowMs,
+    );
     return changeId;
   }
 
@@ -1297,20 +1291,18 @@ export function createScheduleService(
     const expectedVersion = assertExpectedCourseVersion(
       expectedCourseVersion,
     );
-    const token = previews.get(changeId);
-    if (!token || token.consumed) {
-      fail("PREVIEW_EXPIRED", "预览凭证不存在、已使用或已失效");
-    }
-
     const nowDate = now();
     const nowMs = nowDate.getTime();
-    if (nowMs >= token.expiresAtMs) {
-      previews.delete(changeId);
-      fail("PREVIEW_EXPIRED", "预览已超过 10 分钟，请重新预览");
+    const tokenExisted = previews.hasStored(changeId);
+    const token = previews.consume(changeId, nowMs);
+    if (!token) {
+      if (tokenExisted) {
+        fail("PREVIEW_EXPIRED", "预览已超过 10 分钟，请重新预览");
+      }
+      fail("PREVIEW_EXPIRED", "预览凭证不存在、已使用或已失效");
     }
     const today = shanghaiToday(nowDate);
     if (today !== token.previewDate) {
-      previews.delete(changeId);
       fail("PREVIEW_EXPIRED", "预览已跨日，请重新预览");
     }
 
@@ -1462,7 +1454,6 @@ export function createScheduleService(
 
       return toApplyDTO(computed, expectedVersion + 1);
     });
-    token.consumed = true;
     return result;
   }
 

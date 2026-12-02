@@ -3,6 +3,7 @@
   "compilerOptions": {
     "strict": true,
     "allowImportingTsExtensions": true,
+    "types": ["jest"],
     "paths": {
       "expo-sqlite": ["./node_modules/expo-sqlite"]
     }

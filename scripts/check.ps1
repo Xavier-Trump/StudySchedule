@@ -28,8 +28,8 @@ try {
         Write-Host "PASS: $Name" -ForegroundColor Green
     }
 
-    Invoke-CheckedStep -Name 'App TypeScript typecheck' -Action {
-        npm --prefix app run typecheck
+    Invoke-CheckedStep -Name 'App typecheck and tests' -Action {
+        npm --prefix app run check
     }
     Invoke-CheckedStep -Name 'Backend tests' -Action {
         npm --prefix backend test

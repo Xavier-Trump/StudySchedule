@@ -33,9 +33,9 @@
 
 ### 1.2 版本、预览与幂等
 
-- 下文 `Idempotency-Key`、`Idempotency-Replayed` 等 Header 名是逻辑协议字段；v1 同进程调用以等价参数/结果元数据承载，未来 HTTP 适配器再映射为真实请求/响应头。
+- 下文 `Idempotency-Key`、`Idempotency-Replayed` 等 Header 名是目标 HTTP 协议字段；当前 v1 同进程服务没有通用幂等重放缓存，未来 HTTP 适配器再映射为真实请求/响应头。
 - 下文的 `409` 等数值状态码同样是未来 HTTP 适配器的注释；v1 一律按 `error.code` 判定结果。
-- 所有**更新或删除既有资源**的写操作必须携带 `expectedVersion`；创建课程、整库导入和单用户设置不使用 `expectedVersion`，但仍必须携带 `Idempotency-Key`（导入还需 `changeId`）。
+- 所有**更新或删除既有资源**的写操作必须携带 `expectedVersion`；创建课程、整库导入和单用户设置不使用 `expectedVersion`。目标 HTTP 契约还要求所有写请求携带 `Idempotency-Key`（导入另需 `changeId`），但该重放层当前 v1 未实现。
 - 版本锁定的实体必须明确：课程级写操作（改名、删除、集编辑、刷新、计划保存、重排、加餐/移动 apply）使用 `courses.version`；所有任务动作（含 `progress`）使用 `tasks.version`；历史记录的改期/删除使用 `watch_records.version`；`plans.version` 只表示计划版本，不用于乐观锁。课程级写成功后 `courses.version + 1`。`backend.tasks.catchUpOverdue()` 是进程内维护操作而非 HTTP 写接口：至少一个任务实际改期时，每个受影响课程 `courses.version` 恰好 `+1` 一次；仅重铺但日期无变化时课程版本不变，也不更新 `courses.updated_at`。schedule apply 仅在 `changedTaskIds` 非空时课程版本 `+1`；变更集为空时成功但零写入，返回当前版本。
 - 计划/重排/加餐/移动的结构性写操作同时需要 `expectedVersion`（锁定课程）和 `changeId`（锁定预览），不是二选一；历史改期/删除不需要 `changeId`，但必须带记录 `version`。
 - 不匹配返回 `VERSION_CONFLICT`；未来 HTTP 适配器映射为 `409`。
@@ -43,11 +43,13 @@
   - `changeId` 有效期 10 分钟；
   - 绑定规划输入哈希：课程版本、`basePlanVersion`、参数、相关 Task 的 `id/status/version/日期/区间`、相关 Episode 事实、相关 `episode_progress` 位置与 `updated_at`、`positionPolicy`、`previewDate`；任务/计划/进度等任务快照变化（含 preview 后 catch-up 改变任务快照）返回 `PREVIEW_EXPIRED`；课程版本不匹配返回 `VERSION_CONFLICT`，两类错误必须区分；
   - 过期、跨过午夜或任务/计划/进度快照变化返回 `PREVIEW_EXPIRED`；未来 HTTP 适配器映射为 `409`。
-- 所有写操作必须携带幂等键（逻辑字段 `Idempotency-Key: <uuid>`）；24 小时内重放返回首次结果，结果元数据 `idempotencyReplayed: true` 对应未来 HTTP 响应头 `Idempotency-Replayed`。v1 同进程实现以参数/结果元数据承载该逻辑要求；`addManual` 本身以“同集完整记录返回已有记录”实现幂等补记，不要求 `expectedVersion`。
+- 目标契约要求所有写操作携带幂等键（逻辑字段 `Idempotency-Key: <uuid>`）；24 小时内重放返回首次结果，结果元数据 `idempotencyReplayed: true` 对应未来 HTTP 响应头 `Idempotency-Replayed`。这是未来 HTTP 适配器语义；当前 v1 同进程服务没有通用 24 小时幂等缓存，`changeId` 也不是幂等键。`addManual` 另以“同集完整记录返回已有记录”实现自身幂等补记，不要求 `expectedVersion`。
 - 同一 key 不同调用参数返回 `IDEMPOTENCY_CONFLICT`；未来 HTTP 适配器映射为 `409`。
-- 同一 `Idempotency-Key` 只在调用参数完全一致时复用（典型为调用超时或中断后的原样重试）。收到 `VERSION_CONFLICT` 或 `PREVIEW_EXPIRED` 后必须重新读取、重新预览，并使用新的 `expectedVersion`、`changeId` 与新的幂等键；不能复用旧参数。
-- 成功的 `changeId` 会被标记为已消费：同幂等键重试返回首次结果；换幂等键再次 apply 同一 `changeId` 返回 `PREVIEW_EXPIRED`。
-- schedule 的 `previewExtra`/`previewMove` 与 plan/reschedule 使用相同的 10 分钟、一次性、跨日失效规则；其输入指纹额外绑定 `previewDate`、操作参数、课程版本/`plan_stale`、active plan 全字段、Episodes、`episode_progress` 和该课程全部 tasks。apply 必须同时带 `changeId` 和 `expectedCourseVersion`；前端必须传预览返回的 `preview.courseVersion`，不能使用页面 props 的 `course.version`。preview 后发生 catch-up 等任务快照变化返回 `PREVIEW_EXPIRED`，课程版本显式变化返回 `VERSION_CONFLICT`。
+- 未来 HTTP 适配器收到同一 `Idempotency-Key` 且调用参数完全一致时，可在进入服务前返回缓存结果（典型为调用超时或中断后的原样重试）；缓存命中不得再次执行 apply。收到 `VERSION_CONFLICT` 或 `PREVIEW_EXPIRED` 后必须重新读取、重新预览，并使用新的 `expectedVersion`、`changeId` 与新的幂等键。
+- 当前 v1 的 `changeId` 由 `previewTokenStore.ts` 管理：进程内 `Map`，不写 SQLite、不跨进程或重启。plan/reschedule 使用 `chg_`，course refresh 使用 `chg_refresh_`，schedule extra/move 使用 `schg_`；三类共享 10 分钟 TTL，`nowMs >= expiresAtMs` 即失效。
+- apply 命中存储中的 token 后先原子 `consume`（删除），再执行跨日、输入快照、课程版本、业务校验和事务。因此任何已消费 token 的 apply 尝试，无论成功、`VERSION_CONFLICT`、`PREVIEW_EXPIRED`、业务拒绝还是事务回滚，都不能用同一 `changeId` 重试，必须重新预览。`Idempotency-Key` 不能让已消费 token 复活；进程重启后 token 丢失，同样只能重新预览。
+- 未来 HTTP 适配器如要满足 24 小时幂等重放，必须先检查幂等缓存并返回首次响应；未命中缓存时，已消费或已丢失的 token 仍返回 `PREVIEW_EXPIRED`。不能把“同幂等键重试”解释为重新执行本地 apply。
+- schedule 的 `previewExtra`/`previewMove` 与 plan/reschedule 使用相同的 10 分钟、一次性、跨日失效规则；其输入指纹额外绑定 `previewDate`、操作参数、课程版本/`plan_stale`、active plan 全字段、Episodes、`episode_progress` 和该课程全部 tasks。apply 必须同时带 `changeId` 和 `expectedCourseVersion`；前端必须传预览返回的 `preview.courseVersion`，不能使用页面 props 的 `course.version`。preview 后发生 catch-up 等任务快照变化返回 `PREVIEW_EXPIRED`，课程版本显式变化返回 `VERSION_CONFLICT`；任一失败尝试都已消费 `changeId`。
 - 历史记录不使用 `changeId`；`updateDate`/`removeRecord` 使用 `watch_records.version` 作为 `expectedVersion`。历史改期不修改任务，也不改变课程版本；新增 manual 或删除任一记录会递增课程版本并可能置 `plan_stale=1`，但不会自动重排。删除 task 记录时，只有关联任务当前仍为 `done` 才在同一事务恢复 `pending`。
 
 ### 1.3 运行与调用边界
@@ -555,7 +557,7 @@ type ScheduleApplyDTO = {
 - 移动保留目标日之前任务；目标日桶 = 原目标任务 + 被移动任务（追加桶尾），允许超过基准；目标日之后 pending 从下一工作日起按基准重铺。向后移动且源日剩余 pending 任务数低于容量时返回 `SOURCE_DAY_UNDERFILLED`；仅当 `sourceDate >= 上海今天` 时把 sourceDate 放进预览 `days[]` 并可能产生该警告，逾期任务后移不产生过去源日警告。目标日超集数返回 `DAILY_EPISODE_OVERLOAD`。
 - `MovePreviewDTO.firstDayCapacity` 是目标日桶任务数，不是剩余可容纳额度；`MovePreviewDTO` 没有 `firstWorkday` 字段，`ScheduleApplyDTO.firstWorkday` 为 `null`。
 - `changedTaskIds` 只包含**日期实际变化**的任务，`affectedTaskCount` 是实际改期任务数；日期未变的 pending 不更新 `version`/`updated_at`、不写事件。若 `changedTaskIds` 为空，apply 成功但零写入、课程版本不变（返回当前版本）；`days`/`finishDate`/`warnings` 仍基于全量队列。
-- `apply(changeId, expectedCourseVersion)`：`changeId` 一次性、10 分钟有效、绑定预览输入快照；跨日、任务/计划/进度变化或其他输入变化返回 `PREVIEW_EXPIRED`，课程版本不匹配返回 `VERSION_CONFLICT`，整次回滚。只更新日期实际变化任务的 `scheduled_date/version/updated_at` 并写 `task_events`；日期未变的任务不更新版本/时间、不写事件；不修改 `plans`、`dailyEpisodes`、done/skipped/superseded。
+- `apply(changeId, expectedCourseVersion)`：`changeId` 为进程内一次性 token、10 分钟有效、绑定预览输入快照；命中后先消费，再做跨日、输入、版本和事务校验，因此任何失败尝试都不能复用同一 `changeId`。跨日、任务/计划/进度变化或其他输入变化返回 `PREVIEW_EXPIRED`，课程版本不匹配返回 `VERSION_CONFLICT`，整次回滚。只更新日期实际变化任务的 `scheduled_date/version/updated_at` 并写 `task_events`；日期未变的任务不更新版本/时间、不写事件；不修改 `plans`、`dailyEpisodes`、done/skipped/superseded。
 - 两者 apply 仅在至少一个任务实际改期时课程 `version + 1`；`changedTaskIds` 为空时成功但零写入并返回当前版本。schedule apply 不主动修改 `plan_stale`。`warnings` 非阻断；`DAILY_EPISODE_OVERLOAD` 不拒绝 apply。`warnings[]` 同时包含 `days[]` 中每个日期的 `GLOBAL_DAILY_OVERLOAD`（按 proposed 队列叠加其他课程任务，每日期最多一条，排在本地警告之后）；apply 在事务内重算，不复用预览缓存。
 - 当前 v1 移动/加餐仅支持 `daily_episodes`；分钟型计划的移动不在本接口范围内。
 
@@ -566,7 +568,7 @@ type ScheduleApplyDTO = {
 `GET /health`
 
 ```json
-{ "ok": true, "data": { "version": "0.2.0", "dbOk": true, "bilibiliReachable": true } }
+{ "ok": true, "data": { "version": "0.2.1", "dbOk": true, "bilibiliReachable": true } }
 ```
 
 `GET /settings`、`PATCH /settings`
@@ -596,7 +598,7 @@ type ScheduleApplyDTO = {
 }
 ```
 
-该请求不要求 `expectedVersion`，仍要求 `Idempotency-Key`。
+该请求不要求 `expectedVersion`；目标 HTTP 契约要求 `Idempotency-Key`，当前 v1 同进程实现没有通用幂等重放层。
 
 `globalDailyMinutesWarning` 为整数分钟，默认 `480`，范围 `60..1440`；传 `null` 表示关闭。由后端读取并计算 `GLOBAL_DAILY_OVERLOAD` 与 `/calendar` 的 `globalOverloaded`，不能只由前端判定。`PATCH /settings` 可单独修改该字段；越界或非整数返回 `VALIDATION_FAILED`。
 
@@ -719,7 +721,7 @@ v1 设置中没有登录态、Cookie 或账号凭据字段；前端不要把“�
 
 - `includeVideoKeys=null` 表示纳入全部可排集；传数组时其余集 `excludedFromPlan=true`。
 - 服务端重新拉取并校验全量集；单课程最多 1000 集。
-- 必须携带 `Idempotency-Key`；同一 key 重复创建不得产生第二门课程。
+- 目标 HTTP 契约要求 `Idempotency-Key`，同一 key 重复创建不得产生第二门课程；当前 v1 依赖课程源标识与业务幂等，不提供通用幂等重放缓存。
 - 返回 `201` + `CourseDetail`，不含计划。
 
 `GET /courses/{id}`：`CourseDetail`。
@@ -1058,9 +1060,9 @@ v1 设置中没有登录态、Cookie 或账号凭据字段；前端不要把“�
 - 只支持整集补记；不可用/零时长/异课程集返回 `VALIDATION_FAILED`（`reason="EPISODE_NOT_FOUND"`/`"EPISODE_UNAVAILABLE"`）。
 - `courseId` 可为历史补记课程下拉选中的任意本地课程，不限于主计划页当前编辑的课程；`episodeId` 必须属于该课程。
 - `watchedOn` 最早 `2000-01-01`，最晚上海今天；日期非法/越界返回 `VALIDATION_FAILED`。
-- 同集已有完整记录时返回已有记录（可能是 `task` 记录），不新增、不改日期、不递增课程版本。当前 App 0.2.0 未区分新建与幂等命中，仍显示“已补记”；后续（未实现）才要求提示“已存在整集记录”，不要重复展示为新增。
+- 同集已有完整记录时返回已有记录（可能是 `task` 记录），不新增、不改日期、不递增课程版本。当前 App 0.2.1 未区分新建与幂等命中，仍显示“已补记”；后续（未实现）才要求提示“已存在整集记录”，不要重复展示为新增。
 - 真正新增 manual 后课程 `version + 1`，有 active plan 时 `plan_stale=1`；写接口本身（同进程 `addManual`）不修改 tasks/plans。
-- App 0.2.0 在 `addManual` 成功后，若该课程存在 active plan，立即调用 `plans.replanWithActiveSettings(courseId)`（内部按生效参数 preview + apply），使今日及以后任务跳过已看集；自动重排失败时保留历史记录，提示用户回到学习计划手动重新排期。
+- App 0.2.1 在 `addManual` 成功后，若该课程存在 active plan，立即调用 `plans.replanWithActiveSettings(courseId)`（内部按生效参数 preview + apply），使今日及以后任务跳过已看集；自动重排失败时保留历史记录，提示用户回到学习计划手动重新排期。
 
 `backend.plans.replanWithActiveSettings(courseId)`
 
@@ -1218,7 +1220,7 @@ v1 设置中没有登录态、Cookie 或账号凭据字段；前端不要把“�
 { "changeId": "schg_...", "expectedCourseVersion": 3 }
 ```
 
-返回 `ScheduleApplyDTO`。`changeId` 仅可使用一次，10 分钟有效，跨上海日期或输入快照变化返回 `PREVIEW_EXPIRED`；课程版本不匹配返回 `VERSION_CONFLICT`，事务回滚。只更新日期实际变化任务的 `scheduled_date/version/updated_at` 并写 task events；日期未变的 pending 不更新版本/时间、不写事件；不修改 plans、`dailyEpisodes`、done/skipped/superseded。`changedTaskIds` 只表示实际改期任务，`affectedTaskCount` 是实际改期任务数；若为空，apply 成功但零写入、课程版本不变（返回当前版本），`days`/`finishDate`/`warnings` 仍基于全量队列。
+返回 `ScheduleApplyDTO`。`changeId` 为进程内一次性 token、10 分钟有效，命中后先消费再校验，跨上海日期或输入快照变化返回 `PREVIEW_EXPIRED`；课程版本不匹配返回 `VERSION_CONFLICT`，事务回滚。任何失败尝试后同一 `changeId` 均不可再用，必须重新预览。只更新日期实际变化任务的 `scheduled_date/version/updated_at` 并写 task events；日期未变的 pending 不更新版本/时间、不写事件；不修改 plans、`dailyEpisodes`、done/skipped/superseded。`changedTaskIds` 只表示实际改期任务，`affectedTaskCount` 是实际改期任务数；若为空，apply 成功但零写入、课程版本不变（返回当前版本），`days`/`finishDate`/`warnings` 仍基于全量队列。
 
 ```json
 {
@@ -1594,7 +1596,7 @@ v1 使用同进程 `backend.stats.get()`；功能入口为 `getStats(driver, tod
 | 400 | `START_DATE_IN_PAST` | 首次计划开始日期早于今天 |
 | 404 | `NOT_FOUND` | 课程、集、任务不存在；实现常具体返回 `COURSE_NOT_FOUND` / `TASK_NOT_FOUND` |
 | 409 | `VERSION_CONFLICT` | 课程/任务/历史 `expectedVersion` 不匹配；schedule apply 仅在课程版本不匹配时返回该错误（预览后任务/计划/进度快照变化属于 `PREVIEW_EXPIRED`） |
-| 409 | `PREVIEW_EXPIRED` | plan/reschedule/schedule `changeId` 过期、跨日或输入快照已变 |
+| 409 | `PREVIEW_EXPIRED` | plan/reschedule/schedule `changeId` 过期、跨日、输入快照已变、缺失/已消费；任一失败 apply 尝试也会消费 |
 | 409 | `COVERAGE_MISMATCH` | 重排区间覆盖校验失败 |
 | 409 | `UNRESOLVED_OVERLAP` | 同集待重排区间重叠 |
 | 409 | `NO_ACTIVE_PLAN` | 课程没有 active plan |
@@ -1618,8 +1620,8 @@ schedule 与 history 的细分拒绝条件通过 `VALIDATION_FAILED.details.reas
 - 分段分钟各自向上取整，合计可能比每日目标多 1–2 分钟，仅展示；不得把合计 `plannedMinutes` 当作 `DAILY_OVERLOAD` 判定依据，判定以服务端 `plannedSec` / `budgetSec` 为准。
 - `daily_episodes` 的时间合计只展示/提示，不构成第二硬约束；前端不得自行显示分钟型 `DAILY_OVERLOAD`。
 - `GLOBAL_DAILY_OVERLOAD`、`/calendar` 的 `globalOverloaded` 与本地超载警告均由后端计算；前端只展示，不得阻断预览/保存/加餐/移动/重排，也不得自动改动其他课程。
-- 更新/删除既有资源（单用户设置除外）带版本，所有写操作带幂等键。当前 App 0.2.0 的历史改期/删除遇到 `VERSION_CONFLICT` 时只在对应卡片显示错误，不自动重拉或重新预览；后续（未实现）才要求重新拉详情/任务并重新预览。
-- `changeId` 只用于一次成功 apply；仅在返回 `PREVIEW_EXPIRED` 或 `VERSION_CONFLICT` 时强制重新读取并重新预览，其他未提交的失败可按原参数重试同一 `changeId`。
+- 更新/删除既有资源（单用户设置除外）带版本；所有写操作携带幂等键属于目标 HTTP 契约，当前 v1 未接入通用重放缓存。当前 App 0.2.1 的历史改期/删除遇到 `VERSION_CONFLICT` 时只在对应卡片显示错误，不自动重拉或重新预览；后续（未实现）才要求重新拉详情/任务并重新预览。
+- `changeId` 是进程内一次性预览 token；命中后先消费再做业务校验和事务。任何 apply 失败（包括 `VERSION_CONFLICT`、业务拒绝和事务回滚）都必须重新预览，不能按原参数重试同一 `changeId`。它与未来 HTTP `Idempotency-Key` 响应缓存分离；后者不能复用已消费 token。
 - 今日页只渲染日查询操作（逻辑契约 `GET /day/{date}`）的返回结果；不要自行按 active plan 拼接。
 - 今日区分别展示“待完成 N 集/个”（pending 计数）与“已完成 M 集/个”（`doneCount`）；`taskCount` 含历史完成记录，不得当作每日集数。
 - 当前手机端“跳过”按钮映射 `defer`（队列顺延），不是终态 `skip`；终态 `skip` 未接入当前手机端，不得在文案中把两者混为一谈。

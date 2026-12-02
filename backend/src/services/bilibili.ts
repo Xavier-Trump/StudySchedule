@@ -19,7 +19,7 @@ const M_FAVORITE_PATH_PATTERN = /^\/favlist\/?$/;
 const M_SPACE_FAVORITE_PATH_PATTERN = /^\/space\/([^/]+)\/favlist\/?$/;
 const MAX_REDIRECTS = 6;
 const UPSTREAM_USER_AGENT =
-  "KaoyanStudyPlanner/0.2.0 (metadata-only; no login; in-process client)";
+  "KaoyanStudyPlanner/0.2.1 (metadata-only; no login; in-process client)";
 
 export interface FetchResponseLike {
   status: number;

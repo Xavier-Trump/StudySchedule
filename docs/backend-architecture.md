@@ -18,7 +18,7 @@
 - v1 每个课程独立排期，排期模式三选一；不支持“每日集数 + 每日分钟”双硬约束，也不做跨课程硬上限。全库合计只通过 `globalDailyMinutesWarning` 产生软警告，不阻断写入、不自动跨课程调度。若未来拿到需要服务端密钥的 B 站官方接口，再增加受限后端代理。
 - v1 客户端仅 Android；iOS 不属于 v1 交付。数据库不使用 SQLCipher/整库加密，依赖 Android 应用沙箱与系统文件级加密；`allowBackup=false`，只支持显式明文导出/导入。
 - 学习历史与整集基线是本地个人数据：`HistoryService` 维护 `watch_records` 并允许删除任意来源记录；删除始终在同一事务移除记录、递增课程版本并按需标 stale，只有关联任务当前仍为 `done` 时才恢复 pending。`PlanService`/`planner-core` 只把 manual 完整整集记录派生为 `watchedCompletely`，任务完成记录和 `positionSec` 不自动升级为基线。
-- `ScheduleService` 提供 active `daily_episodes` 的显式加餐/移动；加餐为 `previewExtra` → 用户确认 → `apply`，移动为一次“移到这里”操作内部调用 `previewMove` → `apply`，不展示独立移动预览/确认层。两者只重铺 pending 日期，不新建 PlanVersion、不改变 `dailyEpisodes`，且必须经过 `changeId` + `courses.version` 校验。apply 只对日期实际变化的 pending 更新版本/时间并写事件；`changedTaskIds` 为空时零写入且课程版本不变。
+- `ScheduleService` 提供 active `daily_episodes` 的显式加餐/移动；加餐为 `previewExtra` → 用户确认 → `apply`，移动为一次“移到这里”操作内部调用 `previewMove` → `apply`，不展示独立移动预览/确认层。两者只重铺 pending 日期，不新建 PlanVersion、不改变 `dailyEpisodes`，且必须经过进程内 `previewTokenStore` 发放的 `changeId` + `courses.version` 校验。apply 命中 token 后会先消费再校验和写事务；只对日期实际变化的 pending 更新版本/时间并写事件，`changedTaskIds` 为空时零写入且课程版本不变。
 
 ## 2. 评审意见处置
 
@@ -121,7 +121,7 @@
 ### 4.1 服务 / DTO 边界（原 API 层）
 
 - 接收前端直接 `import` 后传入的 DTO，做结构性校验（必填、范围、日期格式）。
-- 校验 `expectedVersion`、`changeId`、幂等键。
+- 校验 `expectedVersion` 与 `changeId`；幂等键属于未来 HTTP 适配器契约，当前同进程服务没有通用重放缓存。
 - 把领域异常映射为稳定错误码；把业务提示放入 `warnings`。
 - 这是逻辑服务/DTO 边界，不是 v1 HTTP 服务器；未来若增加 HTTP 适配器，只负责传输映射。
 - 不与 SQLite 驱动、B 站 HTTP 客户端直接耦合。
@@ -132,6 +132,7 @@
 - `RefreshCourseService`：预览 diff -> 用户确认 -> 事务应用。
 - `PlanService`：预览、保存、重排；所有结构性写操作走“预览 + 确认”；构造输入时从 `watch_records` 派生 `watchedCompletely`，只认 manual 完整整集记录。
 - `TaskService`：完成、跳过、`defer`、顺序缺口只读检测 `getSequenceGap` 与显式 `restoreSequenceGap`（当前已实现）；`catchUpOverdue` 只在显式维护入口调用（App 启动/进入学习页跨日/前后台跨日/手动刷新今日/complete-defer 后 best-effort），普通读取和普通刷新不触发，结果含必填 `skippedPlans`，实际改期时每个受影响课程版本恰好 +1 一次；`progress`/`reopen` 为未来契约，当前 backend/UI 未实现；v1 不提供即时 move。完成时在同一事务写 `watch_records` task 记录；按日聚合并计算本地超载与全库软警告，读取 `globalDailyMinutesWarning`，但不据此阻断操作。顺序缺口只提示，不自动重排；显式修复只移动单个 pending 并重铺队列。
+- 队列写入复用 `tasks.ts` 内部的 `createQueueAssignmentApplier`：统一执行 pending 行条件更新、写日期变化事件并统计实际重铺/改期数；事务由调用方包裹，任一步失败整体回滚。`catchUpOverdue`、`defer`、`restoreSequenceGap` 只共享该写入机制，仍各自保留准入、队列重排和错误语义。
 - `HistoryService`：`get/addManual/updateDate/removeRecord`；月度历史查询、整集补记、改期与任意来源删除；删除始终移除记录、递增课程版本并按需标 stale，删除 task 记录只有关联任务当前仍为 `done` 时才恢复为 pending 并清空完成字段；pending/skipped/superseded/缺失任务与 manual 均只删历史并返回 `taskRestored=false`。改期不碰 tasks，删除不自动重排。
 - `ScheduleService`：`previewExtra/previewMove/apply`；active `daily_episodes` 的显式日期例外，预览/apply 共用一次性 `changeId` 与课程版本校验，只重铺 pending。
 - `StatsService`：只读 `watch_records`，按 `[start_sec,end_sec)` 裁剪后对同课程同集区间做并集，输出全部、本周、本月及分课程观看用时；本周周一到周日、本月自然月；软删除课程排除；不做“专注时长”推断，也不混入任务计划分钟、`positionSec` 或 B 站个人历史。
@@ -151,6 +152,13 @@
 - `Repositories`：持久化抽象；实现通过 `SqliteDriver` 访问数据库，事务边界在 application service。
 - `SqliteDriver`：封装数据库打开/关闭、事务、WAL、外键、`busy_timeout`、迁移和备份能力；业务服务只依赖该端口，不直接调用具体驱动包 API。v1 适配器使用 `expo-sqlite@58.0.18` 的同步 API（`openDatabaseSync`、`execSync`、`prepareSync`、`executeSync/getAllSync/getFirstSync`、`withTransactionSync`），端口保留以便未来替换驱动。
 - `FixtureBilibiliGateway`：回放脱敏 fixture，用于无网测试。
+
+### 4.5 预览凭证（process-local 一次性 token）
+
+- `backend/src/services/previewTokenStore.ts` 提供通用内存 `Map` 存储。计划/重排使用 `chg_`，课程刷新使用 `chg_refresh_`，加餐/移动使用 `schg_`；三类共用 `PREVIEW_TOKEN_TTL_MS = 10 分钟`，过期边界为 `nowMs >= expiresAtMs`。
+- `issue` 生成带命名空间和递增序号的 `changeId`；`get` 只读，`consume` 原子删除。令牌只在当前 JS 进程内存中有效，不写 SQLite，不跨进程或重启，也不能当作 HTTP `Idempotency-Key`。
+- apply 命中存储中的 token 后先 `consume`（删除），再执行跨日、输入快照、课程版本、业务校验和数据库事务。任何已消费 token 的 apply 尝试，无论成功、`VERSION_CONFLICT`、业务拒绝还是事务回滚，都不能用同一 `changeId` 重试，必须重新预览。
+- 未来 HTTP 适配器只能在调用 apply 前按同一个 `Idempotency-Key` 返回已缓存响应，不能把已消费 token 重新注入或重放业务事务；当前 v1 没有通用 24 小时幂等缓存。
 
 ## 5. 技术选型
 
@@ -217,11 +225,11 @@ Draft v0.22，详见 `api-contract.md`。端点名称沿用 HTTP 风格以便表
 约定：
 
 - 下文 Header 名、状态码和 `GET/POST` 形态均属于契约/未来 HTTP 适配器语义；v1 同进程调用用等价参数和 `{ok,data}` / `{ok:false,error}` 结果承载，不实际发送 HTTP Header。
-- 所有更新/删除既有资源的写请求必须带 `expectedVersion`；单用户设置、创建课程和整库导入不使用 `expectedVersion`，但所有写请求都必须带 `Idempotency-Key`。计划/重排等结构性写同时带 `expectedVersion + changeId`，不是二选一。课程级写锁 `courses.version`，任务动作（含 `progress`）锁 `tasks.version`，`plans.version` 不用于乐观锁。
+- 所有更新/删除既有资源的写请求必须带 `expectedVersion`；单用户设置、创建课程和整库导入不使用 `expectedVersion`。目标 HTTP 契约要求所有写请求带 `Idempotency-Key`，但当前 v1 同进程实现没有通用 24 小时重放缓存。计划/重排等结构性写同时带 `expectedVersion + changeId`，不是二选一。课程级写锁 `courses.version`，任务动作（含 `progress`）锁 `tasks.version`，`plans.version` 不用于乐观锁。
 - 成功响应统一 `{ok:true,data}`；失败 `{ok:false,error:{code,message}}`。
 - 业务警告不升级为失败结果；未来 HTTP 适配器仍映射为 200。
 - 所有 ID 为字符串且不透明；前端不得从 ID 推导语义。
-- History/Schedule 在 v1 中固定为同步同进程调用：`backend.history.get/addManual/updateDate/removeRecord` 与 `backend.schedule.previewExtra/previewMove/apply`；上列路径不能作为启动 HTTP 服务的依据。schedule `changeId` 一次性、10 分钟有效，历史改期/删除用 `watch_records.version`；删除 task 记录与任务恢复（仅任务仍为 done 时）必须和课程版本/stale 更新在同一事务完成。
+- History/Schedule 在 v1 中固定为同步同进程调用：`backend.history.get/addManual/updateDate/removeRecord` 与 `backend.schedule.previewExtra/previewMove/apply`；上列路径不能作为启动 HTTP 服务的依据。schedule `changeId` 是进程内一次性 token、10 分钟有效，命中后先消费再校验，失败也不可复用；历史改期/删除用 `watch_records.version`；删除 task 记录与任务恢复（仅任务仍为 done 时）必须和课程版本/stale 更新在同一事务完成。
 - 前端页面、按钮、状态与接口的逐项映射见 `frontend-handoff.md`；接口契约不要求前端参与业务计算。
 - v1 契约只面向 Android 客户端；不提供登录、Cookie、凭据或 iOS 专用端点。
 
@@ -240,7 +248,7 @@ v1 的收藏夹入口只接受公开收藏夹；私有收藏夹直接进入手�
 
 ### 8.2 生成计划
 
-预览是强制步骤：`preview` 返回逐日任务、完成日期、可行性、警告；用户确认后 `PUT /plan` 携带 `changeId`、`expectedVersion`、`acceptOverdue` 与幂等键落库。`deadline` 模式在服务端归约为每日时长。
+预览是强制步骤：`preview` 返回逐日任务、完成日期、可行性、警告；用户确认后 apply 使用 `changeId`（逻辑 `PUT /plan` 还包含 `expectedVersion`、`acceptOverdue`）落库。apply 先消费进程内 `changeId`，再做跨日、输入快照、版本和事务校验；消费后的失败尝试只能重新预览。幂等键属于未来 HTTP 适配器契约，不由当前 token 存储提供。`deadline` 模式在服务端归约为每日时长。
 
 ### 8.3 执行
 
@@ -259,7 +267,7 @@ v1 的收藏夹入口只接受公开收藏夹；私有收藏夹直接进入手�
 ### 8.5 加餐与移动（调整日期）
 
 1. `previewExtra(courseId,count)` 或 `previewMove(taskId,targetDate)` 在内存中重铺 active plan 的 pending，返回 `changeId` 与逐日结果；不写库。`previewMove` 若发现当前课程存在可顺延逾期 pending，零写库返回 `VALIDATION_FAILED` + `details.reason="CATCH_UP_REQUIRED"`；blocked pending 不触发。
-2. 加餐在用户确认后、移动在一次“移到这里”动作内部调用 `apply(preview.changeId, preview.courseVersion)`：校验 TTL、同上海日期、输入/结果指纹、base plan 和课程版本；事务内只更新日期实际变化任务的 `scheduled_date/version/updated_at` 并写事件；日期未变的 pending 不更新版本/时间、不写事件，`changedTaskIds` 为空时零写入并返回当前课程版本。
+2. 加餐在用户确认后、移动在一次“移到这里”动作内部调用 `apply(preview.changeId, preview.courseVersion)`：先消费进程内 token，再校验 TTL、同上海日期、输入/结果指纹、base plan 和课程版本；事务内只更新日期实际变化任务的 `scheduled_date/version/updated_at` 并写事件；日期未变的 pending 不更新版本/时间、不写事件，`changedTaskIds` 为空时零写入并返回当前课程版本。消费后任一校验或事务失败，都必须重新预览。
 3. 加餐只在首日叠加一次性 `count`；移动目标日桶可超基准，目标日后的 pending 按基准重铺；done/skipped/superseded 不参与队列、不改写，blocked pending 也不被 move/extra 重排。
 4. 超集数/源日欠载/今天顺延只产生 warning；`SOURCE_DAY_UNDERFILLED` 仅在 `sourceDate >= 上海今天` 时产生，不拒绝 apply，不自动再排。
 
@@ -378,7 +386,7 @@ v1 的收藏夹入口只接受公开收藏夹；私有收藏夹直接进入手�
 - move 返回源日/目标日 totals 与本地/全局软警告；超载不阻断。
 - 观看用时统计已由 `StatsService` 交付；明文导出/导入仍待后续，导出前前端提示“备份未加密，请自行保管”。
 
-验收：重排本身不改变 done/skipped；可排积压全部接管；blocked 任务保留；重排后当天完成记录仍可见；重复 apply 不产生重复任务；加餐/移动只改 pending 且仅日期实际变化的任务版本递增并写事件；所有历史记录可删，删除 task 记录仅当关联任务仍 done 时原子恢复 pending，否则只删历史并返回 false；删除 manual 后重排可恢复该集。
+验收：重排本身不改变 done/skipped；可排积压全部接管；blocked 任务保留；重排后当天完成记录仍可见；同一 `changeId` 二次 apply 返回 `PREVIEW_EXPIRED` 且不产生重复任务；加餐/移动只改 pending 且仅日期实际变化的任务版本递增并写事件；所有历史记录可删，删除 task 记录仅当关联任务仍 done 时原子恢复 pending，否则只删历史并返回 false；删除 manual 后重排可恢复该集。
 
 ### M3：收藏夹与登录（v2 可选，不属 v1）
 

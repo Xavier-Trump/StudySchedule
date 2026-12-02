@@ -508,6 +508,108 @@ function reloadTask(driver: SqliteDriver, taskId: string): TaskDTO {
   return toTaskDTO(row);
 }
 
+type QueueAssignmentEventType =
+  | "auto_defer"
+  | "defer"
+  | "sequence_restore";
+
+interface ApplyQueueAssignmentsInput {
+  queue: readonly QueueTask[];
+  assignments: ReadonlyMap<string, string>;
+  planId: string;
+  courseId: string;
+  timestamp: string;
+  eventType: QueueAssignmentEventType;
+  targetDate: string;
+}
+
+interface ApplyQueueAssignmentsResult {
+  reflowedTaskCount: number;
+  movedTaskCount: number;
+  planChanged: boolean;
+}
+
+function createQueueAssignmentApplier(driver: SqliteDriver) {
+  const update = driver.prepare(
+    `UPDATE tasks
+     SET scheduled_date = ?,
+         version = version + 1,
+         updated_at = ?
+     WHERE id = ?
+       AND plan_id = ?
+       AND status = 'pending'
+       AND version = ?`,
+  );
+  const insertEvent = driver.prepare(
+    `INSERT INTO task_events
+      (id,task_id,episode_id,type,payload_json,created_at)
+     VALUES (?,?,?,?,?,?)`,
+  );
+
+  return function applyQueueAssignments(
+    input: ApplyQueueAssignmentsInput,
+  ): ApplyQueueAssignmentsResult {
+    let reflowedTaskCount = 0;
+    let movedTaskCount = 0;
+    let planChanged = false;
+
+    for (const task of input.queue) {
+      const scheduledDate = input.assignments.get(task.id);
+      if (scheduledDate === undefined) {
+        fail("VERSION_CONFLICT", "队列重铺缺少任务日期", {
+          taskId: task.id,
+          planId: input.planId,
+        });
+      }
+
+      const newVersion = task.version + 1;
+      const result = update.run(
+        scheduledDate,
+        input.timestamp,
+        task.id,
+        input.planId,
+        task.version,
+      );
+      if (result.changes !== 1) {
+        fail("VERSION_CONFLICT", "任务已被更新，请刷新后重试", {
+          taskId: task.id,
+          expectedVersion: task.version,
+        });
+      }
+      reflowedTaskCount += 1;
+
+      if (scheduledDate === task.scheduledDate) continue;
+
+      planChanged = true;
+      const event = insertEvent.run(
+        `evt_${task.id}_${input.eventType}_${newVersion}`,
+        task.id,
+        task.episodeId,
+        input.eventType,
+        JSON.stringify({
+          courseId: input.courseId,
+          planId: input.planId,
+          taskId: task.id,
+          oldScheduledDate: task.scheduledDate,
+          newScheduledDate: scheduledDate,
+          action: input.eventType,
+          targetDate: input.targetDate,
+        }),
+        input.timestamp,
+      );
+      if (event.changes !== 1) {
+        fail("VERSION_CONFLICT", "任务事件写入失败，请刷新后重试", {
+          taskId: task.id,
+          newVersion,
+        });
+      }
+      movedTaskCount += 1;
+    }
+
+    return { reflowedTaskCount, movedTaskCount, planChanged };
+  };
+}
+
 export function catchUpOverdue(
   driver: SqliteDriver,
   now: () => Date,
@@ -517,21 +619,7 @@ export function catchUpOverdue(
     const today = shanghaiToday(nowDate);
     const timestamp = nowDate.toISOString();
     const plans = loadCatchUpPlans(driver, today);
-    const update = driver.prepare(
-      `UPDATE tasks
-       SET scheduled_date = ?,
-           version = version + 1,
-           updated_at = ?
-       WHERE id = ?
-         AND plan_id = ?
-         AND status = 'pending'
-         AND version = ?`,
-    );
-    const insertEvent = driver.prepare(
-      `INSERT INTO task_events
-        (id,task_id,episode_id,type,payload_json,created_at)
-       VALUES (?,?,?,?,?,?)`,
-    );
+    const applyQueueAssignments = createQueueAssignmentApplier(driver);
 
     let affectedPlanCount = 0;
     let reflowedTaskCount = 0;
@@ -590,63 +678,20 @@ export function catchUpOverdue(
         }
         throw error;
       }
-      let planChanged = false;
-
-      for (const task of queue) {
-        const scheduledDate = assignments.get(task.id);
-        if (scheduledDate === undefined) {
-          fail("VERSION_CONFLICT", "队列重铺缺少任务日期", {
-            taskId: task.id,
-            planId: activePlan.id,
-          });
-        }
-        const newVersion = task.version + 1;
-        const result = update.run(
-          scheduledDate,
-          timestamp,
-          task.id,
-          activePlan.id,
-          task.version,
-        );
-        if (result.changes !== 1) {
-          fail("VERSION_CONFLICT", "任务已被更新，请刷新后重试", {
-            taskId: task.id,
-            expectedVersion: task.version,
-          });
-        }
-        reflowedTaskCount += 1;
-
-        if (scheduledDate !== task.scheduledDate) {
-          planChanged = true;
-          const payload = {
-            courseId: planRow.course_id,
-            planId: activePlan.id,
-            taskId: task.id,
-            oldScheduledDate: task.scheduledDate,
-            newScheduledDate: scheduledDate,
-            action: "auto_defer",
-            targetDate: today,
-          };
-          const event = insertEvent.run(
-            `evt_${task.id}_auto_defer_${newVersion}`,
-            task.id,
-            task.episodeId,
-            "auto_defer",
-            JSON.stringify(payload),
-            timestamp,
-          );
-          if (event.changes !== 1) {
-            fail("VERSION_CONFLICT", "任务事件写入失败，请刷新后重试", {
-              taskId: task.id,
-              newVersion,
-            });
-          }
-          movedTaskCount += 1;
-        }
-      }
+      const applied = applyQueueAssignments({
+        queue,
+        assignments,
+        planId: activePlan.id,
+        courseId: planRow.course_id,
+        timestamp,
+        eventType: "auto_defer",
+        targetDate: today,
+      });
+      reflowedTaskCount += applied.reflowedTaskCount;
+      movedTaskCount += applied.movedTaskCount;
 
       affectedPlanCount += 1;
-      if (planChanged) {
+      if (applied.planChanged) {
         changedCourseIds.add(planRow.course_id);
       }
     }
@@ -757,71 +802,15 @@ export function deferTask(
       loadDoneEpisodesByDate(driver, current.course_id),
     );
     const timestamp = nowDate.toISOString();
-    const update = driver.prepare(
-      `UPDATE tasks
-       SET scheduled_date = ?,
-           version = version + 1,
-           updated_at = ?
-       WHERE id = ?
-         AND plan_id = ?
-         AND status = 'pending'
-         AND version = ?`,
-    );
-    const insertEvent = driver.prepare(
-      `INSERT INTO task_events
-        (id,task_id,episode_id,type,payload_json,created_at)
-       VALUES (?,?,?,?,?,?)`,
-    );
-
-    for (const task of queue) {
-      const scheduledDate = assignments.get(task.id);
-      if (scheduledDate === undefined) {
-        fail("VERSION_CONFLICT", "队列重铺缺少任务日期", {
-          taskId: task.id,
-          planId: activePlan.id,
-        });
-      }
-      const newVersion = task.version + 1;
-      const result = update.run(
-        scheduledDate,
-        timestamp,
-        task.id,
-        activePlan.id,
-        task.version,
-      );
-      if (result.changes !== 1) {
-        fail("VERSION_CONFLICT", "任务已被更新，请刷新后重试", {
-          taskId: task.id,
-          expectedVersion: task.version,
-        });
-      }
-
-      if (scheduledDate !== task.scheduledDate) {
-        const payload = {
-          courseId: current.course_id,
-          planId: activePlan.id,
-          taskId: task.id,
-          oldScheduledDate: task.scheduledDate,
-          newScheduledDate: scheduledDate,
-          action: "defer",
-          targetDate: today,
-        };
-        const event = insertEvent.run(
-          `evt_${task.id}_defer_${newVersion}`,
-          task.id,
-          task.episodeId,
-          "defer",
-          JSON.stringify(payload),
-          timestamp,
-        );
-        if (event.changes !== 1) {
-          fail("VERSION_CONFLICT", "任务事件写入失败，请刷新后重试", {
-            taskId: task.id,
-            newVersion,
-          });
-        }
-      }
-    }
+    createQueueAssignmentApplier(driver)({
+      queue,
+      assignments,
+      planId: activePlan.id,
+      courseId: current.course_id,
+      timestamp,
+      eventType: "defer",
+      targetDate: today,
+    });
 
     return reloadTask(driver, taskId);
   });
@@ -905,71 +894,15 @@ export function restoreSequenceGap(
       loadDoneEpisodesByDate(driver, current.course_id),
     );
     const timestamp = nowDate.toISOString();
-    const update = driver.prepare(
-      `UPDATE tasks
-       SET scheduled_date = ?,
-           version = version + 1,
-           updated_at = ?
-       WHERE id = ?
-         AND plan_id = ?
-         AND status = 'pending'
-         AND version = ?`,
-    );
-    const insertEvent = driver.prepare(
-      `INSERT INTO task_events
-        (id,task_id,episode_id,type,payload_json,created_at)
-       VALUES (?,?,?,?,?,?)`,
-    );
-
-    for (const task of queue) {
-      const scheduledDate = assignments.get(task.id);
-      if (scheduledDate === undefined) {
-        fail("VERSION_CONFLICT", "队列重铺缺少任务日期", {
-          taskId: task.id,
-          planId: activePlan.id,
-        });
-      }
-      const newVersion = task.version + 1;
-      const result = update.run(
-        scheduledDate,
-        timestamp,
-        task.id,
-        activePlan.id,
-        task.version,
-      );
-      if (result.changes !== 1) {
-        fail("VERSION_CONFLICT", "任务已被更新，请刷新后重试", {
-          taskId: task.id,
-          expectedVersion: task.version,
-        });
-      }
-
-      if (scheduledDate !== task.scheduledDate) {
-        const payload = {
-          courseId: current.course_id,
-          planId: activePlan.id,
-          taskId: task.id,
-          oldScheduledDate: task.scheduledDate,
-          newScheduledDate: scheduledDate,
-          action: "sequence_restore",
-          targetDate: today,
-        };
-        const event = insertEvent.run(
-          `evt_${task.id}_sequence_restore_${newVersion}`,
-          task.id,
-          task.episodeId,
-          "sequence_restore",
-          JSON.stringify(payload),
-          timestamp,
-        );
-        if (event.changes !== 1) {
-          fail("VERSION_CONFLICT", "任务事件写入失败，请刷新后重试", {
-            taskId: task.id,
-            newVersion,
-          });
-        }
-      }
-    }
+    createQueueAssignmentApplier(driver)({
+      queue,
+      assignments,
+      planId: activePlan.id,
+      courseId: current.course_id,
+      timestamp,
+      eventType: "sequence_restore",
+      targetDate: today,
+    });
 
     return reloadTask(driver, taskId);
   });

@@ -23,6 +23,10 @@ import {
   type FetchLike,
   type NormalizedVideoMetadata,
 } from "./bilibili.ts";
+import {
+  createPreviewTokenStore,
+  PREVIEW_TOKEN_TTL_MS,
+} from "./previewTokenStore.ts";
 import { getSequenceGap } from "./tasks.ts";
 
 interface CourseRow {
@@ -115,8 +119,6 @@ interface StoredRefreshPreview {
   baseVersion: number;
   sourceId: string;
   previewDate: string;
-  expiresAtMs: number;
-  consumed: boolean;
   diff: CourseRefreshDiffDTO;
   requiresReschedule: boolean;
   warnings: Warning[];
@@ -519,8 +521,6 @@ export async function importVideo(
     return { ...created, alreadyImported: false };
   });
 }
-
-const REFRESH_PREVIEW_TTL_MS = 10 * 60 * 1000;
 
 function validateCourseIdInput(courseId: unknown): asserts courseId is string {
   if (typeof courseId !== "string" || courseId.trim() === "") {
@@ -1076,16 +1076,10 @@ export function createCoursesService(
   driver: SqliteDriver,
   now: () => Date,
 ): CoursesService {
-  const previews = new Map<string, StoredRefreshPreview>();
-  let sequence = 0;
-
-  function prunePreviews(nowMs: number): void {
-    for (const [changeId, token] of previews) {
-      if (token.consumed || nowMs > token.expiresAtMs) {
-        previews.delete(changeId);
-      }
-    }
-  }
+  const previews = createPreviewTokenStore<StoredRefreshPreview>({
+    prefix: "chg_refresh_",
+    ttlMs: PREVIEW_TOKEN_TTL_MS,
+  });
 
   async function refreshPreview(
     courseId: string,
@@ -1131,34 +1125,32 @@ export function createCoursesService(
       hasActivePlan,
     );
 
-    prunePreviews(nowMs);
-    sequence += 1;
-    const changeId =
-      `chg_refresh_${nowMs.toString(36)}_${sequence}`;
-    previews.set(changeId, {
-      courseId,
-      baseVersion: expectedVersion,
-      sourceId: row.source_id,
-      previewDate: shanghaiToday(nowDate),
-      expiresAtMs: nowMs + REFRESH_PREVIEW_TTL_MS,
-      consumed: false,
-      diff,
-      requiresReschedule,
-      warnings,
-      remote: {
-        title: metadata.title,
-        ownerName: metadata.ownerName,
-        coverUrl: metadata.coverUrl,
-        episodes: metadata.episodes.map((episode) => ({
-          videoKey: episode.videoKey,
-          title: episode.title,
-          bvid: episode.bvid,
-          page: episode.page,
-          cid: episode.cid,
-          durationSec: episode.durationSec,
-        })),
+    previews.prune(nowMs);
+    const changeId = previews.issue(
+      {
+        courseId,
+        baseVersion: expectedVersion,
+        sourceId: row.source_id,
+        previewDate: shanghaiToday(nowDate),
+        diff,
+        requiresReschedule,
+        warnings,
+        remote: {
+          title: metadata.title,
+          ownerName: metadata.ownerName,
+          coverUrl: metadata.coverUrl,
+          episodes: metadata.episodes.map((episode) => ({
+            videoKey: episode.videoKey,
+            title: episode.title,
+            bvid: episode.bvid,
+            page: episode.page,
+            cid: episode.cid,
+            durationSec: episode.durationSec,
+          })),
+        },
       },
-    });
+      nowMs,
+    );
 
     return {
       changeId,
@@ -1177,20 +1169,19 @@ export function createCoursesService(
   ): CourseRefreshApplyDTO {
     validateChangeIdInput(changeId);
     validateExpectedVersionInput(expectedVersion);
-    const token = previews.get(changeId);
-    if (!token || token.consumed) {
-      fail("PREVIEW_EXPIRED", "预览凭证不存在、已使用或已失效");
-    }
-
     const nowDate = now();
     const nowMs = nowDate.getTime();
-    if (nowMs > token.expiresAtMs) {
-      fail("PREVIEW_EXPIRED", "预览已超过 10 分钟，请重新预览");
+    const tokenExisted = previews.hasStored(changeId);
+    const token = previews.consume(changeId, nowMs);
+    if (!token) {
+      if (tokenExisted) {
+        fail("PREVIEW_EXPIRED", "预览已超过 10 分钟，请重新预览");
+      }
+      fail("PREVIEW_EXPIRED", "预览凭证不存在、已使用或已失效");
     }
     if (shanghaiToday(nowDate) !== token.previewDate) {
       fail("PREVIEW_EXPIRED", "预览已跨日，请重新预览");
     }
-    token.consumed = true;
 
     return driver.transaction(() => {
       const row = loadCourseRow(driver, token.courseId);

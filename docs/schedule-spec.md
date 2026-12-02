@@ -21,7 +21,7 @@
 - **ScheduledDate**：当前实际执行日期。加餐、移动（调整日期）、`defer` 和自动顺延 `catchUpOverdue` 都会修改它；它们都会重铺 active plan 的 pending 队列日期，但语义不同。
 - **PositionSec**：某集“续播位置”，单调递增，仅用于回到 B 站续播，不代表完成。
 - **Extra（加餐）**：用户显式给今天/下一工作日增加一次性 pending 容量的日期动作，不改变 `dailyEpisodes` 基准。
-- **Move（调整日期）**：用户长按 pending 任务卡片约 350ms 选中它，再在目标日期卡上点“移到这里”，直接 apply 把一个 pending 任务移到另一个工作日，并重铺目标日之后的 pending；不是终端 `skip`、`defer` 或重新排期。点按卡片不会触发移动；App 0.2.0 不提供手势移动、滑动框或移动确认层，`move` 后端契约本身不变。
+- **Move（调整日期）**：用户长按 pending 任务卡片约 350ms 选中它，再在目标日期卡上点“移到这里”，直接 apply 把一个 pending 任务移到另一个工作日，并重铺目标日之后的 pending；不是终端 `skip`、`defer` 或重新排期。点按卡片不会触发移动；App 0.2.1 不提供手势移动、滑动框或移动确认层，`move` 后端契约本身不变。
 - **WatchRecord（历史记录）**：`watch_records` 中的一条观看记录，来源为 `task`（完成任务自动写入）或 `manual`（用户手动整集补记）。
 - **Workday**：从开始日期起，排除每周休息日与 `skipDates` 后的日期。
 - **Overdue**：任务日期晚于截止日期，只出现在不可行预览中。
@@ -334,8 +334,9 @@ required = first d in [minDailyMinutes..1440], in ascending order,
 ### 5.6 物化
 
 - 预览只返回内存对象，不写库。
+- apply 在进入保存事务前先消费 `changeId`；消费后即使后续校验或事务失败，也不能复用。
 - 保存事务：
-  1. 校验课程版本、`changeId`、`previewDate`、参数哈希、覆盖率；
+  1. 校验课程版本、`previewDate`、参数哈希、覆盖率；
   2. 旧 active plan → `archived`；
   3. 插入新 PlanVersion；
   4. 先把 `splitDoneTasks` 插为 `done` 任务（`completed_by=position`，`planned_date`、`scheduled_date` 沿用旧任务，`completed_at=now`，`completed_position_sec=position`）；
@@ -433,7 +434,7 @@ else:
 **写入与版本**
 
 - 预览只返回内存对象，不写库；`previewMove(taskId, targetDate)` 返回 `changeId`、`basePlanId`、`previewDate`、`sourceDate`、`targetDate`、`days[]`、`finishDate`、`changedTaskIds[]`、`warnings[]` 和 `firstDayCapacity`。其中 `firstDayCapacity` 是目标日桶的任务数（原目标任务 + 被移动任务），不是剩余可容纳额度；`changedTaskIds` 只表示日期实际变化的任务。
-- apply 采用 `{changeId, expectedCourseVersion}`，前端必须传预览返回的 `preview.courseVersion`，不能使用页面 props 的 `course.version`。`changeId` 一次性、10 分钟有效、绑定预览输入快照；跨上海日期或计划/任务/进度等任务快照变化（含 preview 后 catch-up）返回 `PREVIEW_EXPIRED`；课程版本与 `expectedCourseVersion` 不匹配返回 `VERSION_CONFLICT`，两者区分，整次回滚。
+- apply 采用 `{changeId, expectedCourseVersion}`，前端必须传预览返回的 `preview.courseVersion`，不能使用页面 props 的 `course.version`。`changeId` 为进程内一次性 token、10 分钟有效、绑定预览输入快照；apply 命中后先消费，再做跨日、输入和版本校验。跨上海日期或计划/任务/进度等任务快照变化（含 preview 后 catch-up）返回 `PREVIEW_EXPIRED`；课程版本与 `expectedCourseVersion` 不匹配返回 `VERSION_CONFLICT`，两者区分，整次回滚；任一失败尝试后都必须重新预览。
 - apply 只更新日期实际变化任务的 `scheduled_date`、`version`、`updated_at`，`status` 仍为 `pending`；区间、`planned_date`、`planned_minutes`、完成/跳过字段均不变。日期未变的 pending 不更新 `version`/`updated_at`、不写事件；每个日期实际变化的任务写一条 `move` 事件。
 - `changedTaskIds` 只表示日期实际变化的任务，`affectedTaskCount` 是实际改期任务数；日期未变的 pending 不更新 `version`/`updated_at`、不写事件。若 `changedTaskIds` 为空，apply 成功但零写入、课程版本不变（返回当前版本）；`days`/`finishDate`/`warnings` 仍基于全量队列。前端必须按响应刷新整个工作台，不得只移动一张卡片。
 - apply 不新建 PlanVersion、不修改 `plans` 行与 `plans.version`、不修改 `dailyEpisodes`；仅在至少一个任务实际改期时课程 `version + 1`、`updated_at=now`。schedule apply 不主动改 `plan_stale`。
@@ -539,7 +540,7 @@ else:
 
 - `previewExtra` 返回 `kind="extra"`, `sourceDate=null`, `count`, `movedTaskId=null`, `firstWorkday`，以及公共字段 `changeId`、`courseId`、`courseVersion`、`basePlanId`、`previewDate`、`targetDate`、`firstDayCapacity`、`days[]`、`finishDate`、`changedTaskIds[]`、`warnings[]`。
 - `previewExtra`/apply 的全局软警告规则与 §6.4 相同：按 proposed 全量队列计算 `days[]` 各日期的 `GLOBAL_DAILY_OVERLOAD`，每个日期最多一条，排在本地警告之后；apply 在事务内重算。
-- apply 使用 `{changeId, expectedCourseVersion}`；`changeId` 一次性、10 分钟有效、绑定预览输入快照，跨上海日期或任务/计划/进度变化返回 `PREVIEW_EXPIRED`，课程版本不匹配返回 `VERSION_CONFLICT`，整次回滚。
+- apply 使用 `{changeId, expectedCourseVersion}`；`changeId` 为进程内一次性 token、10 分钟有效、绑定预览输入快照，命中后先消费再校验。跨上海日期或任务/计划/进度变化返回 `PREVIEW_EXPIRED`，课程版本不匹配返回 `VERSION_CONFLICT`，整次回滚；任一失败尝试后都必须重新预览。
 - apply 只更新日期实际变化任务的 `scheduled_date`、`version`、`updated_at`；日期未变的 pending 不更新 `version`/`updated_at`、不写事件；每个日期实际变化的任务写 `action="extra"` 的任务事件。区间、计划版本、`dailyEpisodes`、done/skipped/superseded 均不变。
 - `changedTaskIds` 只表示日期实际变化的任务，`affectedTaskCount` 是实际改期任务数；日期未变的 pending 不更新 `version`/`updated_at`、不写事件。若 `changedTaskIds` 为空，apply 成功但零写入、课程版本不变（返回当前版本）；`days`/`finishDate`/`warnings` 仍基于全量队列。apply 返回 `kind`, `courseId`, `courseVersion`, `planId`, `targetDate`, `sourceDate=null`, `affectedTaskCount`, `finishDate`, `days[]`, `warnings[]`, `changedTaskIds[]`, `firstWorkday`。
 - apply 不修改 `plan_stale`，不新建 PlanVersion，不归档旧计划；仅在至少一个任务实际改期时课程 `version + 1`。加餐容量不落库，下一次 preview/apply 不会自动继承。
@@ -669,7 +670,7 @@ else:
 
 单个事务：
 
-1. 校验 `changeId`、`expectedVersion`、`previewDate`、覆盖率。
+1. 此前已消费 `changeId`；事务内校验 `expectedVersion`、`previewDate`、覆盖率。
 2. 旧 active plan → `archived`。
 3. 新建 plan（version + 1，`reason=reschedule|replan`）。
 4. 先插入 `splitDoneTasks` 为 done 任务，再插入 planner 生成的 pending 任务。
@@ -677,7 +678,7 @@ else:
 6. 写 `task_supersessions`：旧任务可映射到多个新任务，新任务的来源唯一；split done 前缀也算新任务。整集已看基线导致的 pending supersede 允许没有新任务映射；其他没有映射的旧 pending 仍须按 I8 报 `COVERAGE_MISMATCH`。
 7. 课程版本 +1，`plan_stale = 0`。
 
-同一幂等键重复提交同一 `changeId` 返回首次结果；换幂等键再次 apply 已消费的 `changeId` 返回 `PREVIEW_EXPIRED`。失败回滚。
+当前 v1 中，首次 apply 会先消费 `changeId`；此后无论首次成功、返回 `VERSION_CONFLICT`、业务拒绝还是事务回滚，再次 apply 同一 `changeId` 都返回 `PREVIEW_EXPIRED`，不得重放。未来 HTTP 适配器可在进入 apply 前按同一 `Idempotency-Key` 返回缓存响应；这是独立于本地 token 的 24 小时幂等语义，不能复原已消费 token。
 
 ### 7.8 无任务情形
 
@@ -730,14 +731,15 @@ else:
 ## 10. 并发、幂等与预览
 
 - `courses.version`、`tasks.version`、`plans.version` 为整数。
-- 所有更新/删除既有课程、任务或计划的写操作必须带 `expectedVersion`；单用户设置、创建课程和整库导入不使用版本号，但必须带 `Idempotency-Key`（导入另带 `changeId`）。
+- 所有更新/删除既有课程、任务或计划的写操作必须带 `expectedVersion`；单用户设置、创建课程和整库导入不使用版本号。目标 HTTP 契约要求这些写操作带 `Idempotency-Key`（导入另带 `changeId`），但当前 v1 同进程实现没有通用重放缓存。
 - 不匹配返回 `409 VERSION_CONFLICT`。
-- `changeId` 有效期 10 分钟，绑定一个规范化的“规划输入哈希”：课程版本、`basePlanVersion`、计划参数、所有可影响排期的 Task 的 `id/status/version/scheduled_date/start_sec/end_sec`、相关 Episode 的 `available/duration/excluded/ordinal`、`episode_progress.position_sec/updated_at`、`positionPolicy` 与 `previewDate`。任一移动、完成、进度变化或元数据变化都必须使旧 `changeId` 失效。
+- `changeId` 由进程内 `previewTokenStore` 发放，有效期 10 分钟，绑定一个规范化的“规划输入哈希”：课程版本、`basePlanVersion`、计划参数、所有可影响排期的 Task 的 `id/status/version/scheduled_date/start_sec/end_sec`、相关 Episode 的 `available/duration/excluded/ordinal`、`episode_progress.position_sec/updated_at`、`positionPolicy` 与 `previewDate`。任一移动、完成、进度变化或元数据变化都必须使旧 `changeId` 失效。
 - 过期、跨日或参数变化返回 `409 PREVIEW_EXPIRED`；课程版本不匹配返回 `409 VERSION_CONFLICT`。
 - schedule 的 `previewExtra`/`previewMove` 同样使用 10 分钟、一次性的 `changeId`；其输入指纹至少包含 `previewDate`、操作参数（`courseId/count/targetDate/movedTaskId`）、`courses.version` 与 `plan_stale/updated_at`、active plan 全字段、Episodes、`episode_progress`、该课程全部 tasks（含 done/skipped/superseded）及 base plan id。任一变化或重新计算结果变化均使预览失效；apply 还校验 `expectedCourseVersion`。
 - 历史记录使用 `watch_records.version` 作为乐观锁：`updateDate`/`removeRecord` 携带 `expectedVersion`，不匹配返回 `VERSION_CONFLICT` 且零写入。`addManual` 是幂等补记，不需要 `expectedVersion`；重复整集记录返回已有记录。
-- 所有写请求必须携带 `Idempotency-Key`，缓存结果 24 小时；缺省视为客户端错误。
-- 同一幂等键仅在请求体完全一致时复用；`VERSION_CONFLICT`/`PREVIEW_EXPIRED` 后重新读取并预览，`expectedVersion`、`changeId` 和幂等键都必须更新。成功 apply 后 `changeId` 标记为已消费；同键重试返回首次结果，换键重放返回 `PREVIEW_EXPIRED`。
+- 目标 HTTP 契约要求所有写请求携带 `Idempotency-Key`，缓存结果 24 小时；当前 v1 同进程实现未接入通用幂等缓存，该字段不能替代 `changeId`。
+- 未来 HTTP 适配器只在请求体完全一致时复用幂等键，并且必须先返回缓存响应、不得再次调用 apply。本地 `changeId` 的消费是一次性的：命中存储后立即删除，再执行业务校验和事务；任何失败尝试都不能复用，`VERSION_CONFLICT`/`PREVIEW_EXPIRED` 后必须重新读取并预览，更新 `expectedVersion`、`changeId`。
+- `changeId` 只存在于当前 JS 进程内存，不写 SQLite、不跨进程或重启；进程重启后旧 ID 返回 `PREVIEW_EXPIRED`。它与未来 HTTP `Idempotency-Key` 缓存是两层不同机制。
 - SQLite 单写连接 + WAL；写事务 `BEGIN IMMEDIATE`。
 
 ## 11. 数据模型
@@ -944,7 +946,7 @@ schedule 和历史服务的细分条件通过 `VALIDATION_FAILED.details.reason`
 
 ## 13. 统计口径
 
-### 13.1 本地观看用时（App 0.2.0 已实现）
+### 13.1 本地观看用时（App 0.2.1 已实现）
 
 - 只读 `watch_records`；不混入任务 `planned_minutes`、`episode_progress.position_sec`、B 站个人观看历史或远端数据。
 - 每条记录按 `[start_sec,end_sec)` 处理，并裁剪到所属 `episodes.duration_sec`；空区间、零时长或越界后无有效长度的记录不计。
@@ -1017,7 +1019,7 @@ schedule 和历史服务的细分条件通过 `VALIDATION_FAILED.details.reason`
 11. 重排后当天 done 任务 -> 今日页与统计中仍可见。
 12. 23:58 预览、00:03 apply -> `PREVIEW_EXPIRED`。
 13. 手动课程无 bvid -> 深链为空，不报错。
-14. 同一 `changeId` 重复 apply -> 结果一致，任务数不增。
+14. 首次 apply 成功后再次使用同一 `changeId` -> `PREVIEW_EXPIRED`，任务数不增。预览后使课程版本变化，首次 apply 返回 `VERSION_CONFLICT` 且零写入，再次用同一 `changeId` apply -> `PREVIEW_EXPIRED`；两种情况都必须重新预览。
 15. restWeekdays 全选 -> `NO_WORKDAYS`；极端参数导致超长 -> `PLAN_TOO_LONG`。
 16. 第 1–5 集 done、6–10 集 pending，只改每日分钟数 -> 预览不得为 1–5 集生成任何任务。
 17. 全部集 done 后刷新新增 2 集 -> reschedule 以 `unscheduled` 纳入新集，不返回 `NO_PLANNABLE_SEGMENTS`。

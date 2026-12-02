@@ -115,29 +115,58 @@ async function readWorkspaceWithSession(
   };
 }
 
-export async function readWorkspace(
+export interface WorkspaceApi {
+  readWorkspace(
+    preferredCourseId?: string | null,
+    today?: string,
+  ): Promise<Workspace>;
+  catchUpAndReadWorkspace(
+    preferredCourseId?: string | null,
+  ): Promise<Workspace>;
+}
+
+export function createWorkspaceApi(
+  loadSession: () => Promise<AppSession> = getSession,
+): WorkspaceApi {
+  return {
+    async readWorkspace(
+      preferredCourseId = null,
+      today = shanghaiToday(),
+    ) {
+      const session = await loadSession();
+      return readWorkspaceWithSession(
+        session,
+        preferredCourseId,
+        today,
+      );
+    },
+
+    async catchUpAndReadWorkspace(preferredCourseId = null) {
+      const session = await loadSession();
+      const catchUp = await session.backend.tasks.catchUpOverdue();
+      const workspace = await readWorkspaceWithSession(
+        session,
+        preferredCourseId,
+        catchUp.today,
+      );
+      return { ...workspace, catchUp };
+    },
+  };
+}
+
+const defaultWorkspaceApi = createWorkspaceApi();
+
+export function readWorkspace(
   preferredCourseId: string | null = null,
   today: string = shanghaiToday(),
 ): Promise<Workspace> {
-  const session = await getSession();
-  return readWorkspaceWithSession(
-    session,
-    preferredCourseId,
-    today,
-  );
+  return defaultWorkspaceApi.readWorkspace(preferredCourseId, today);
 }
 
-export async function catchUpAndReadWorkspace(
+export function catchUpAndReadWorkspace(
   preferredCourseId: string | null = null,
 ): Promise<Workspace> {
-  const session = await getSession();
-  const catchUp = await session.backend.tasks.catchUpOverdue();
-  const workspace = await readWorkspaceWithSession(
-    session,
-    preferredCourseId,
-    catchUp.today,
-  );
-  return { ...workspace, catchUp };
+  return defaultWorkspaceApi.catchUpAndReadWorkspace(preferredCourseId);
 }
 
 export function toUiError(error: unknown): UiError {
@@ -188,6 +217,7 @@ export function clampDailyEpisodes(value: number): number {
 
 export interface UseWorkspaceOptions {
   onSelectedCourseChanged?: (workspace: Workspace) => void;
+  api?: WorkspaceApi;
 }
 
 export interface UseWorkspaceResult {
@@ -197,7 +227,10 @@ export interface UseWorkspaceResult {
   dailyEpisodesText: string;
   setDailyEpisodesText: Dispatch<SetStateAction<string>>;
   retry: () => void;
-  readWorkspace: (preferredCourseId?: string | null) => Promise<Workspace>;
+  readWorkspace: (
+    preferredCourseId?: string | null,
+    today?: string,
+  ) => Promise<Workspace>;
   updateWorkspace: (patch: Partial<Workspace>) => void;
   refreshWorkspace: (
     preferredCourseId?: string,
@@ -213,10 +246,14 @@ export function useWorkspace(
   const [dailyEpisodesText, setDailyEpisodesText] = useState("2");
   const workspaceRef = useRef<Workspace | null>(null);
   const refreshSequenceRef = useRef(0);
+  const workspaceApiRef = useRef<WorkspaceApi>(
+    options.api ?? defaultWorkspaceApi,
+  );
   const onSelectedCourseChangedRef = useRef(
     options.onSelectedCourseChanged,
   );
 
+  workspaceApiRef.current = options.api ?? defaultWorkspaceApi;
   onSelectedCourseChangedRef.current = options.onSelectedCourseChanged;
 
   function commitBoot(next: BootState) {
@@ -229,7 +266,8 @@ export function useWorkspace(
     refreshSequenceRef.current += 1;
     commitBoot({ kind: "loading" });
 
-    void catchUpAndReadWorkspace()
+    void workspaceApiRef.current
+      .catchUpAndReadWorkspace()
       .then((workspace) => {
         if (!active) return;
         setDailyEpisodesText(
@@ -274,7 +312,10 @@ export function useWorkspace(
     const previousCourseId = previousWorkspace?.course?.id ?? null;
     const currentCourseId =
       preferredCourseId ?? previousWorkspace?.course?.id ?? null;
-    const next = await readWorkspace(currentCourseId, today);
+    const next = await workspaceApiRef.current.readWorkspace(
+      currentCourseId,
+      today,
+    );
     const mergedNext: Workspace = {
       ...next,
       courses: mergeCourseSummaries(previousCourses, next.courses),
@@ -303,6 +344,16 @@ export function useWorkspace(
     setBootAttempt((value) => value + 1);
   }
 
+  function readCurrentWorkspace(
+    preferredCourseId: string | null = null,
+    today: string = shanghaiToday(),
+  ): Promise<Workspace> {
+    return workspaceApiRef.current.readWorkspace(
+      preferredCourseId,
+      today,
+    );
+  }
+
   return {
     bootAttempt,
     boot,
@@ -310,7 +361,7 @@ export function useWorkspace(
     dailyEpisodesText,
     setDailyEpisodesText,
     retry,
-    readWorkspace,
+    readWorkspace: readCurrentWorkspace,
     updateWorkspace,
     refreshWorkspace,
   };

@@ -3,7 +3,7 @@
 本地优先的考研网课学习计划 Android App。把公开的哔哩哔哩课程视频、分 P
 视频或公开收藏夹整理成本地课程，按每天集数生成学习计划，并记录实际完成情况。
 
-当前版本：**0.2.0**（Android `versionCode` 10）
+当前版本：**0.2.1**（Android `versionCode` 11）
 
 > 本项目与哔哩哔哩官方无关联，不登录、不保存 Cookie、不下载视频，也不读取个人
 > 观看历史。公开页面接口并非哔哩哔哩面向第三方开发者的稳定契约；使用和分发前请
@@ -69,14 +69,16 @@ npx expo run:android
 在项目根目录运行：
 
 ```powershell
-npm --prefix app run typecheck
+npm --prefix app run check
 npm --prefix backend test
 npm --prefix planner-core test
 npm --prefix planner test
 .\scripts\check.ps1 -WithExport
 ```
 
-最后一条会额外执行 Expo Android 导出，并写入被忽略的 `.verify-check-export/`。
+`npm --prefix app run check` 执行 TypeScript 类型检查和 Jest。`scripts/check.ps1`
+依次执行上述四项检查；带 `-WithExport` 时再额外执行 Expo Android 导出，并写入被忽略的
+`.verify-check-export/`。
 
 ## Android 构建
 
