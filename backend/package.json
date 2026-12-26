@@ -1,9 +1,9 @@
 {
   "name": "kaoyan-backend-m1a",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "private": true,
   "type": "module",
-  "description": "M1a read-only in-process backend for the study planner",
+  "description": "In-process study planner backend with SQLite persistence, scheduling, tasks, history, and statistics",
   "scripts": {
     "check": "npm test",
     "test": "node --experimental-strip-types --experimental-sqlite --test tests/migrate.test.ts tests/settings.test.ts tests/warnings.test.ts tests/calendar.test.ts tests/day.test.ts tests/index.test.ts tests/expoSqlite.test.ts tests/bilibili.test.ts tests/previewTokenStore.test.ts tests/plans.test.ts tests/tasks.test.ts tests/schedule.test.ts tests/history.test.ts tests/stats.test.ts tests/rnSafety.test.ts"

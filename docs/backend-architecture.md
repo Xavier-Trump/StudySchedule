@@ -130,10 +130,10 @@
 
 - `ImportCourseService`：resolve 候选 -> 拉全量集 -> 创建课程 -> 可选生成计划。
 - `RefreshCourseService`：预览 diff -> 用户确认 -> 事务应用。
-- `PlanService`：预览、保存、重排；所有结构性写操作走“预览 + 确认”；构造输入时从 `watch_records` 派生 `watchedCompletely`，只认 manual 完整整集记录。
+- `PlanService`：App 生成和重排计划时先预览，用户确认后应用。构造输入时仅从 manual 完整整集记录派生 `watchedCompletely`。`replanWithActiveSettings` 供显式调用，日历写入不触发它。
 - `TaskService`：完成、跳过、`defer`、顺序缺口只读检测 `getSequenceGap` 与显式 `restoreSequenceGap`（当前已实现）；`catchUpOverdue` 只在显式维护入口调用（App 启动/进入学习页跨日/前后台跨日/手动刷新今日/complete-defer 后 best-effort），普通读取和普通刷新不触发，结果含必填 `skippedPlans`，实际改期时每个受影响课程版本恰好 +1 一次；`progress`/`reopen` 为未来契约，当前 backend/UI 未实现；v1 不提供即时 move。完成时在同一事务写 `watch_records` task 记录；按日聚合并计算本地超载与全库软警告，读取 `globalDailyMinutesWarning`，但不据此阻断操作。顺序缺口只提示，不自动重排；显式修复只移动单个 pending 并重铺队列。
 - 队列写入复用 `tasks.ts` 内部的 `createQueueAssignmentApplier`：统一执行 pending 行条件更新、写日期变化事件并统计实际重铺/改期数；事务由调用方包裹，任一步失败整体回滚。`catchUpOverdue`、`defer`、`restoreSequenceGap` 只共享该写入机制，仍各自保留准入、队列重排和错误语义。
-- `HistoryService`：`get/addManual/updateDate/removeRecord`；月度历史查询、整集补记、改期与任意来源删除；删除始终移除记录、递增课程版本并按需标 stale，删除 task 记录只有关联任务当前仍为 `done` 时才恢复为 pending 并清空完成字段；pending/skipped/superseded/缺失任务与 manual 均只删历史并返回 `taskRestored=false`。改期不碰 tasks，删除不自动重排。
+- `HistoryService`：月度查询、整集补记、改期与删除。改期只更新历史行。新增补记或删除记录会递增所属课程版本并将已有生效计划标记为过期，由用户重新预览并应用。删除时仅恢复仍为 `done` 的关联任务，事务边界见 §8.6。
 - `ScheduleService`：`previewExtra/previewMove/apply`；active `daily_episodes` 的显式日期例外，预览/apply 共用一次性 `changeId` 与课程版本校验，只重铺 pending。
 - `StatsService`：只读 `watch_records`，按 `[start_sec,end_sec)` 裁剪后对同课程同集区间做并集，输出全部、本周、本月及分课程观看用时；本周周一到周日、本月自然月；软删除课程排除；不做“专注时长”推断，也不混入任务计划分钟、`positionSec` 或 B 站个人历史。
 - `BackupService`：导出、校验、事务导入。
@@ -147,7 +147,7 @@
 
 ### 4.4 Ports 与 Adapters
 
-- `BilibiliGateway`：接口只返回领域 DTO；实现负责 URL 解析、限流、缓存、错误映射。v1 不实现 WBI 等签名绕过，遇到签名或风控要求直接降级手动录入。
+- `BilibiliGateway`：接口只返回领域 DTO；负责 URL 解析、限流、缓存、错误映射。遇到签名或风控要求时停止请求并提示原因；手动录入兜底尚待实现。
 - `Clock`：测试注入固定日期，保证“今天”可重放。
 - `Repositories`：持久化抽象；实现通过 `SqliteDriver` 访问数据库，事务边界在 application service。
 - `SqliteDriver`：封装数据库打开/关闭、事务、WAL、外键、`busy_timeout`、迁移和备份能力；业务服务只依赖该端口，不直接调用具体驱动包 API。v1 适配器使用 `expo-sqlite@58.0.18` 的同步 API（`openDatabaseSync`、`execSync`、`prepareSync`、`executeSync/getAllSync/getFirstSync`、`withTransactionSync`），端口保留以便未来替换驱动。
@@ -224,9 +224,8 @@ Draft v0.22，详见 `api-contract.md`。端点名称沿用 HTTP 风格以便表
 
 约定：
 
-- 下文 Header 名、状态码和 `GET/POST` 形态均属于契约/未来 HTTP 适配器语义；v1 同进程调用用等价参数和 `{ok,data}` / `{ok:false,error}` 结果承载，不实际发送 HTTP Header。
-- 所有更新/删除既有资源的写请求必须带 `expectedVersion`；单用户设置、创建课程和整库导入不使用 `expectedVersion`。目标 HTTP 契约要求所有写请求带 `Idempotency-Key`，但当前 v1 同进程实现没有通用 24 小时重放缓存。计划/重排等结构性写同时带 `expectedVersion + changeId`，不是二选一。课程级写锁 `courses.version`，任务动作（含 `progress`）锁 `tasks.version`，`plans.version` 不用于乐观锁。
-- 成功响应统一 `{ok:true,data}`；失败 `{ok:false,error:{code,message}}`。
+- 同进程服务返回业务数据，异步方法通过 Promise 返回。调用方捕获 `BackendError` 处理业务失败。HTTP 方法、Header、状态码及 `ok` 响应信封属于未来适配器，见 [API 契约](api-contract.md) §1。
+- 课程级写锁 `courses.version`，任务动作锁 `tasks.version`，历史改期/删除锁 `watch_records.version`。同进程 `backend.plans.apply(changeId)` 在事务中校验预览保存的课程版本。目标 HTTP 计划保存和重排请求显式传入 `expectedVersion` 和 `changeId`，通用幂等重放缓存尚未实现。
 - 业务警告不升级为失败结果；未来 HTTP 适配器仍映射为 200。
 - 所有 ID 为字符串且不透明；前端不得从 ID 推导语义。
 - History/Schedule 在 v1 中固定为同步同进程调用：`backend.history.get/addManual/updateDate/removeRecord` 与 `backend.schedule.previewExtra/previewMove/apply`；上列路径不能作为启动 HTTP 服务的依据。schedule `changeId` 是进程内一次性 token、10 分钟有效，命中后先消费再校验，失败也不可复用；历史改期/删除用 `watch_records.version`；删除 task 记录与任务恢复（仅任务仍为 done 时）必须和课程版本/stale 更新在同一事务完成。
@@ -237,6 +236,10 @@ Draft v0.22，详见 `api-contract.md`。端点名称沿用 HTTP 风格以便表
 
 ### 8.1 导入
 
+当前 App 支持公开单视频、多 P 和公开收藏夹。私有收藏夹触发 `AUTH_REQUIRED`，App 提示改为公开收藏夹或粘贴单视频链接。手动填写课程名、单集标题与时长尚未接入。
+
+目标契约的完整导入流程如下。
+
 1. 前端提交链接、BV 号或收藏夹 ID。
 2. Gateway 识别类型：收藏夹 / 合集 / 单视频 / 多 P。
 3. 收藏夹作为容器，先返回候选课程列表，不逐条展开，避免 N 次上游请求。
@@ -244,11 +247,9 @@ Draft v0.22，详见 `api-contract.md`。端点名称沿用 HTTP 风格以便表
 5. 前端选择纳入集，创建课程；服务端重新拉取全量集校验。
 6. 可选立即预览计划；不自动创建任务。
 
-v1 的收藏夹入口只接受公开收藏夹；私有收藏夹直接进入手动添加/单门课程链接流程，不要求用户提供 Cookie。
-
 ### 8.2 生成计划
 
-预览是强制步骤：`preview` 返回逐日任务、完成日期、可行性、警告；用户确认后 apply 使用 `changeId`（逻辑 `PUT /plan` 还包含 `expectedVersion`、`acceptOverdue`）落库。apply 先消费进程内 `changeId`，再做跨日、输入快照、版本和事务校验；消费后的失败尝试只能重新预览。幂等键属于未来 HTTP 适配器契约，不由当前 token 存储提供。`deadline` 模式在服务端归约为每日时长。
+当前 App 的 `daily_episodes` 计划由 `backend.plans.preview` 返回逐日任务、完成日期、可行性和警告。用户确认后调用 `backend.plans.apply(preview.changeId)`。后端先消费进程内凭证，再校验日期、输入快照与版本；失败后需重新预览。目标契约还包括 `deadline` 模式，按每日时长计算。
 
 ### 8.3 执行
 
@@ -262,7 +263,7 @@ v1 的收藏夹入口只接受公开收藏夹；私有收藏夹直接进入手�
 
 ### 8.4 重排
 
-重排本身冻结 done/skipped；接管全部**可排** pending（含过去积压）；不可排 pending 保留并标记 blocked；由用户显式选择 `positionPolicy`；按剩余区间与未排期空隙生成新计划版本；旧任务 superseded；事务提交。删除关联 task 历史记录是 D7 的独立路径：只有任务当前仍为 done 时才恢复 pending，恢复后的 pending 由后续重排接管；其他状态只删除历史。详细规则见 `schedule-spec.md` §5.0、§7。
+重排本身冻结 done/skipped；接管全部**可排** pending（含过去积压）；不可排 pending 保留并标记 blocked。按剩余区间与未排期空隙生成新计划版本，旧任务 superseded，事务提交。目标契约要求接入播放位置策略后由用户显式选择 `positionPolicy`。删除历史后的任务恢复见 §8.6。详细规则见 `schedule-spec.md` §5.0、§7。
 
 ### 8.5 加餐与移动（调整日期）
 
@@ -275,10 +276,12 @@ v1 的收藏夹入口只接受公开收藏夹；私有收藏夹直接进入手�
 
 1. 完成任务：`completeTask` 在同一事务写 `wr_task_<taskId>`，source=task，区间复制任务；重复完成幂等，skip/defer 不写。
 2. 手动补记：`HistoryService.addManual` 只写整集 `[0,duration)`，课程版本 +1，有 active plan 时 `plan_stale=1`；同集已有完整记录返回已有记录，不改日期/版本。
-3. 改期：只更新 `watch_records.watched_on/version/updated_at`，不改 tasks、不递增课程版本。删除任一记录：同事务删除记录、课程版本 +1 并按需置 stale；若记录关联 task，仅当任务当前存在且为 done 时恢复为 pending、清空 `skip_reason/completed_at/completed_by/completed_position_sec`、任务版本 +1 并返回 `taskRestored=true`；任务为 pending/skipped/superseded、缺失或记录为 manual 时只删历史并返回 false。`INVALID_TASK_STATE` 不适用于 `removeRecord`；任意 task 状态均可删除，只有 `VERSION_CONFLICT` 才零写入。
+3. 改期只更新 `watch_records.watched_on/version/updated_at`。删除时在同一事务内删除记录、递增课程版本并按需置 stale。若关联任务仍为 `done`，同时恢复 `pending`、清空完成字段、递增任务版本并返回 `taskRestored=true`。其他情况返回 `taskRestored=false`。版本冲突或记录缺失均不写入。
 4. 之后用户主动预览/重排时，`PlanService` 只把 manual 完整整集记录派生为 `watchedCompletely`；pending 被 supersede 且不要求替代映射，done/skipped 保留。删除 manual 后该集可在下一次重排重新进入计划；删除 task 记录后，只有实际恢复为 pending 的任务会被预览接管，其他情况只删历史，不保证对应集重新进入计划。
 
 ## 9. B 站适配层
+
+以下列出目标能力与请求约束，App 实际导入范围见 §8.1。
 
 - 入口：视频链接、`BV` 号、合集 `season_id`、收藏夹 `media_id`。
 - 接口：
@@ -293,7 +296,7 @@ v1 的收藏夹入口只接受公开收藏夹；私有收藏夹直接进入手�
   - 收藏夹 -> N 门候选课
   - 番剧、直播、专栏、课程 -> 明确不支持，显示原因，可转手动
 - 同一视频同时有多 P 和合集：优先合集；合集条目再展开多 P；用 `videoKey = bvid:page` 去重；保留首次出现顺序。
-- v1 只支持**公开**视频、公开合集、公开收藏夹；私有收藏夹不自动导入，返回 `AUTH_REQUIRED` 并引导手动添加。收藏夹解析不做批量抓取。
+- 只处理公开元数据。收藏夹解析不做批量抓取。
 - 请求约束：UA + Referer，超时 10s，令牌桶约 3 req/s，并发 ≤ 3；412 不做激进绕过；缓存集元数据 7 天、收藏夹 5 分钟。
 - URL 输入只允许 `bilibili.com`、`b23.tv` 及其公开收藏夹/视频路径；不跟随跨域重定向，不请求 localhost、内网 IP 或任意用户 URL，避免 SSRF。
 - 上限：单课程最多 1000 集；收藏夹候选最多 200 个，按 20/页分页；只有选中的来源才调用 expand。
@@ -304,7 +307,7 @@ v1 的收藏夹入口只接受公开收藏夹；私有收藏夹直接进入手�
 ## 10. 安全、隐私与合规
 
 - v1 仅交付 Android；iOS/iPadOS 明确推迟，不纳入平台验收、发布或数据恢复承诺。
-- v1 不登录、不存 Cookie/账号凭据/会话令牌，只使用公开元数据；私有收藏夹走手动添加。
+- v1 不登录、不存 Cookie/账号凭据/会话令牌，只使用公开元数据。
 - 不下载、不转码、不代理视频流、不抓弹幕；播放跳回 B 站。
 - v2 登录不是既定功能：只有确认平台条款允许、完成合规评审后才实现；若实现，仅面向 Android 并使用 Android Keystore，只注入 B 站白名单域名，不进入通用 Header，不上传服务器。iOS Keychain 推迟。
 - 不引入广告、行为统计、远程推送类第三方 SDK；本地通知等基础库需清单化审计。
@@ -371,7 +374,7 @@ v1 的收藏夹入口只接受公开收藏夹；私有收藏夹直接进入手�
 - 单门公开视频/合集/多 P 链接 resolve、手动课程、courses CRUD、plan preview/apply、day、task PATCH；公开收藏夹只做 best-effort。
 - `daily_episodes` 参数互斥校验、整集装载且不拆集、`LONG_EPISODE` 与 `DAILY_EPISODE_OVERLOAD` 派生；分钟模式精确秒 `DAILY_OVERLOAD`。
 - `globalDailyMinutesWarning` 设置、`GET /day` 本地/全局警告、`GET /calendar` 的 `globalOverloaded`。
-- schema v2 `watch_records` 与 done backfill；完成任务写 task 记录；`HistoryService.get/addManual/updateDate/removeRecord` 的整集补记、改期与任意来源删除；删除 task 记录仅当关联任务当前仍为 done 时原子恢复 pending，其他状态/缺失任务只删历史并返回 false；`INVALID_TASK_STATE` 不适用于 `removeRecord`，任意 task 状态均可删除，只有 `VERSION_CONFLICT` 才零写入。
+- schema v2 `watch_records` 与 done backfill；完成任务写 task 记录；`HistoryService.get/addManual/updateDate/removeRecord` 的整集补记、改期与任意来源删除；删除 task 记录仅当关联任务当前仍为 done 时原子恢复 pending，其他状态/缺失任务只删历史并返回 false；`INVALID_TASK_STATE` 不适用于 `removeRecord`，任意 task 状态均可删除。
 - D5 已固定 Expo + expo-sqlite；M1 首项验证 Expo Go 扫码调试与 EAS 云构建 APK。SQLite 持久化与迁移只通过 `SqliteDriver` 端口接入。
 - 深链返回。
 - Android-only 构建；不接 SQLCipher；`allowBackup=false`；无登录/Cookie。

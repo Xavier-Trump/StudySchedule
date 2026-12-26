@@ -62,7 +62,7 @@ import { NodeSqliteDriver } from "../src/db/nodeSqlite.ts";
 The package script runs the full Node test suite:
 
 ```text
-node --experimental-strip-types --experimental-sqlite --test tests
+npm test
 ```
 
 ## Expo SQLite Integration
@@ -117,19 +117,18 @@ backend.schedule.apply(changeId, expectedCourseVersion);
 backend.tasks.restoreSequenceGap(taskId, expectedVersion);
 ```
 
-The backend is synchronous and in-process; `changeId` tokens live in memory and
-are intentionally single-process for this app. They expire after 10 minutes,
-are consumed by one successful apply, and become invalid when the bound course,
-plan, task, episode, or date snapshot changes.
+The in-process services return data directly or via a Promise. Catch
+`BackendError` to handle business failures. A `changeId` lives in memory for
+10 minutes. Once an apply attempt consumes it, even a failed transaction
+requires a fresh preview.
 
 ## Plans and Replanning
 
-`plans.preview(courseId, input)` creates the first plan when the course has no
-active plan. When an active plan exists, the same call previews a replan from
-today:
+`plans.preview(courseId, input)` previews a first plan or a replan from today.
+After confirmation, `plans.apply(preview.changeId)` writes the plan.
 
-- `dailyEpisodes` may be overridden; mode, speed, note factor, rest weekdays,
-  and skip dates default to the active plan.
+- Replanning defaults to the active plan's parameters. Both preview paths read
+  `longEpisodeMinutes` from settings for advisory warnings.
 - All plannable pending tasks, including past-due tasks, are taken over.
   Replanning itself never modifies `done`/`skipped` rows; deleting the associated
   task history record is a separate correction path, and it restores the task
@@ -138,13 +137,15 @@ today:
 - The new plan uses `version = MAX(plans.version) + 1`, `reason = "reschedule"`,
   and `base_plan_id = <old active plan id>`. The old active plan is archived in
   the same transaction.
-- Old pending tasks become `superseded`; mappings are written to
-  `task_supersessions`. New task IDs are never reused.
+- `task_supersessions` links replaced tasks to new IDs. The reason is
+  `DURATION_CLIPPED` for a shortened interval and `reschedule` for an ordinary
+  replacement. A manually watched episode can retire pending tasks without
+  replacements.
 
 Preview tokens bind the course/task snapshot. Apply reloads the database,
-recomputes the plan, and checks the stable input fingerprint. If a task is
-completed, skipped, moved, or episode/progress data changes after preview,
-apply fails with `PREVIEW_EXPIRED` and writes nothing.
+checks the course version and input fingerprint, and recomputes the plan.
+A course version change produces `VERSION_CONFLICT`. A changed task or episode
+snapshot at the same course version produces `PREVIEW_EXPIRED`. Both roll back.
 
 ## History and Watched Baseline
 
@@ -173,9 +174,8 @@ from archived plans are restored the same way. If the linked task currently
 exists as `pending`/`skipped`/`superseded`, or the task no longer exists, only
 the history record is deleted, the task is unchanged, and the result is
 `taskRestored=false`. A manual record always returns `taskRestored=false`.
-`INVALID_TASK_STATE` does not apply to `removeRecord`: any task state can be
-deleted, a non-`done` linked task returns `taskRestored=false`, and only
-`VERSION_CONFLICT` performs a zero write.
+A missing history record (`VALIDATION_FAILED` with reason `HISTORY_NOT_FOUND`)
+or a version conflict causes the transaction to fail without writes.
 
 Only a `manual` record with `start_sec=0` and
 `end_sec=episodes.duration_sec` is passed to planner-core as
@@ -282,8 +282,9 @@ past-source-day warning. If the course has any deferrable overdue pending
 `excluded_from_plan=0`, `start_sec < duration_sec`), `previewMove` fails with
 zero writes: `VALIDATION_FAILED` with `details.reason="CATCH_UP_REQUIRED"`.
 Blocked pending does not trigger this guard. The App catches up once, refreshes
-the workspace, and asks the user to drag again using the new dates. Done,
-skipped, and superseded rows stay frozen.
+the workspace, and asks the user to press and hold the task again and reselect
+a target date using the new dates. Done, skipped, and superseded rows stay
+frozen.
 
 ## Overdue Catch-Up
 

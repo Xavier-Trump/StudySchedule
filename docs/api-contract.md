@@ -8,7 +8,11 @@
 
 ## 1. 通用约定
 
-### 1.1 响应信封
+### 1.1 同进程返回值与目标 HTTP 响应
+
+App 0.2.2 直接调用 [BackendServices](../backend/src/index.ts)。同步方法直接返回业务数据，异步方法通过 Promise 返回数据。业务错误由同步方法抛出或使 Promise 拒绝，调用方捕获 `BackendError` 并读取 `code`、`message` 和 `details`。成功结果中的 `warnings[]` 仍须按 `code` 展示。
+
+下文带 `ok` 的 JSON 示例展示未来 HTTP 适配器的响应信封：
 
 ```json
 { "ok": true, "data": {} }
@@ -25,9 +29,7 @@
 }
 ```
 
-- 业务警告统一放在成功响应的 `data.warnings[]`，没有警告时省略或返回空数组；前端按 `code` 展示。
-- 未来 HTTP 适配器的 200 只表示请求已被处理，不代表没有业务警告；v1 同进程调用以 `ok:true` + `data.warnings[]` 表达同一语义。
-- `4xx/5xx` 只描述未来 HTTP 适配器的整体失败映射；v1 以 `ok:false` + `error` 返回，不依赖网络状态。
+- HTTP 200 可包含 `data.warnings[]`；`4xx/5xx` 表示整体失败。
 - 失败响应的 `message` 仅作兜底。
 - 分页使用 `cursor` / `nextCursor`。
 
@@ -35,10 +37,10 @@
 
 - 下文 `Idempotency-Key`、`Idempotency-Replayed` 等 Header 名是目标 HTTP 协议字段；当前 v1 同进程服务没有通用幂等重放缓存，未来 HTTP 适配器再映射为真实请求/响应头。
 - 下文的 `409` 等数值状态码同样是未来 HTTP 适配器的注释；v1 一律按 `error.code` 判定结果。
-- 所有**更新或删除既有资源**的写操作必须携带 `expectedVersion`；创建课程、整库导入和单用户设置不使用 `expectedVersion`。目标 HTTP 契约还要求所有写请求携带 `Idempotency-Key`（导入另需 `changeId`），但该重放层当前 v1 未实现。
+- 目标 HTTP 契约要求更新或删除既有资源时显式携带 `expectedVersion`；创建课程、整库导入和单用户设置除外。计划保存和重排还需 `changeId`。
 - 版本锁定的实体必须明确：课程级写操作（改名、删除、集编辑、刷新、计划保存、重排、加餐/移动 apply）使用 `courses.version`；所有任务动作（含 `progress`）使用 `tasks.version`；历史记录的改期/删除使用 `watch_records.version`；`plans.version` 只表示计划版本，不用于乐观锁。课程级写成功后 `courses.version + 1`。`backend.tasks.catchUpOverdue()` 是进程内维护操作而非 HTTP 写接口：至少一个任务实际改期时，每个受影响课程 `courses.version` 恰好 `+1` 一次；仅重铺但日期无变化时课程版本不变，也不更新 `courses.updated_at`。schedule apply 仅在 `changedTaskIds` 非空时课程版本 `+1`；变更集为空时成功但零写入，返回当前版本。
-- 计划/重排/加餐/移动的结构性写操作同时需要 `expectedVersion`（锁定课程）和 `changeId`（锁定预览），不是二选一；历史改期/删除不需要 `changeId`，但必须带记录 `version`。
-- 不匹配返回 `VERSION_CONFLICT`；未来 HTTP 适配器映射为 `409`。
+- 同进程计划保存与重排都调用 `backend.plans.apply(changeId)`。后端在预览时保存课程版本，应用时在事务中校验。加餐和移动调用 `backend.schedule.apply(preview.changeId, preview.courseVersion)`。
+- 版本不匹配时抛出 `VERSION_CONFLICT`，未来 HTTP 适配器映射为 `409`。
 - 计划/重排/加餐采用“预览 + `changeId` + 用户确认”；移动采用一次“移到这里”动作内部的 `previewMove` + `changeId` + `apply`，不展示独立移动预览或确认层。`changeId` 规则相同：
   - `changeId` 有效期 10 分钟；
   - 绑定规划输入哈希：课程版本、`basePlanVersion`、参数、相关 Task 的 `id/status/version/日期/区间`、相关 Episode 事实、相关 `episode_progress` 位置与 `updated_at`、`positionPolicy`、`previewDate`；任务/计划/进度等任务快照变化（含 preview 后 catch-up 改变任务快照）返回 `PREVIEW_EXPIRED`；课程版本不匹配返回 `VERSION_CONFLICT`，两类错误必须区分；
@@ -56,12 +58,14 @@
 
 - v1 中 React Native 前端与 TypeScript 后端服务位于同一应用、同一 JS 运行时；前端直接 `import` 服务模块并调用，不启动 HTTP 服务器，不使用本地端口、Token 或独立鉴权。
 - SQLite 通过 `SqliteDriver` 端口适配 expo-sqlite；排期算法由 `planner-core` 提供。二者属于实现细节，不改变本契约的路径、DTO 或错误语义。
-- 本文件中的 `GET` / `POST` / `PUT` / `PATCH`、路径、查询参数和 DTO 都是**逻辑操作边界**，不是 v1 的网络传输方式。v1 调用返回等价的 `{ok:true,data}` 或 `{ok:false,error}` 结果。
-- 本文的 HTTP 状态码、Header 和 Base URL 只用于表达契约及未来 HTTP 适配器映射；不得据此要求 v1 发起 HTTP 请求或监听端口。
+- HTTP 方法、路径和查询参数描述目标契约。当前同进程调用以 `BackendServices` 的方法签名为准。
 - 可选 `127.0.0.1` HTTP 仅作为未来接缝：若将来启用，只绑定本机回环地址、随机端口，请求头 `X-Local-Token` 必须匹配一次性 token；该能力不属于 v1 验收。
-- 新增的 History/Schedule 逻辑操作在 v1 中的规范调用名固定为：
+- App 的计划、历史与日程操作使用以下同步方法：
 
 ```text
+backend.plans.preview(courseId, input?)
+backend.plans.apply(changeId)
+
 backend.history.get(from, to)
 backend.history.addManual(courseId, episodeId, watchedOn)
 backend.history.updateDate(recordId, watchedOn, expectedVersion)
@@ -72,7 +76,6 @@ backend.schedule.previewMove(taskId, targetDate)
 backend.schedule.apply(changeId, expectedCourseVersion)
 ```
 
-- 上述函数均同步调用，返回本文件定义的数据或抛出 `BackendError`（`code/message/details`）；没有 HTTP 路径也可以完整使用。下文新增的 `/history`、`/schedule` 路径只是逻辑契约标识，供未来 HTTP 适配器映射，不得要求 v1 启动服务器。
 - `backend.tasks.catchUpOverdue()` 是进程内任务维护方法，不是 HTTP 写接口；返回 DTO 与语义见 §4.9。
 
 ### 1.4 深链与续播
@@ -163,7 +166,7 @@ type GlobalDailyOverloadDetails = {
 - `DAILY_OVERLOAD` 只在 `daily_minutes` / `deadline` 产生，按 `(courseId, planId)` 分组；`plannedSec > budgetSec` 才告警，禁止把逐任务 `ceil` 后的 `plannedMinutes` 相加判定。`plannedMinutes` / `budgetMinutes` 只作展示。
 - `DAILY_EPISODE_OVERLOAD` 只在 `daily_episodes` 产生，按 `(courseId, planId)` 分组；`plannedEpisodes` 是该计划该日非 superseded `pending`/`done`/`skipped` 任务中不同 `episodeId` 的数量。正常生成永不超集数，告警可由移动、加餐或历史 blocked 造成。
 - `GLOBAL_DAILY_OVERLOAD` 是全库软警告，每个受影响日期最多一次；计算规则见 `schedule-spec.md` §12.2，详情字段如上方类型。
-- 上述日级警告均不阻断预览、保存、schedule apply 或重排；v1 同进程结果仍为 `ok:true`，未来 HTTP 适配器映射为 200。
+- 上述日级警告均不阻断预览、保存、schedule apply 或重排。
 - schedule 预览/apply 的 `ScheduleWarning.code` 是普通字符串，不复用日查询的 `WarningCode` 联合类型；`EXTRA_TARGET_MOVED_TO_WORKDAY` 与 `SOURCE_DAY_UNDERFILLED` 也必须按字符串展示，不能因类型未列入而丢弃。
 
 ## 3. 核心 DTO
@@ -383,7 +386,9 @@ type GlobalDailyOverloadDetails = {
 
 ### 3.7 Apply 结果
 
-以下对象是成功响应 `data` 的内容，完整响应仍外包 `{ "ok": true, "data": ... }`。
+当前 `backend.plans.apply(changeId)` 直接返回 [PlanApplyDTO](../backend/src/types.ts)，含 `planId`、`planVersion`、`taskCount`、`finishDate`、`keptTaskCount` 和 `supersededTaskCount`。课程刷新返回 `CourseRefreshApplyDTO`。
+
+以下对象是目标 HTTP 契约中成功响应的 `data` 示例。
 
 ```json
 {
@@ -491,8 +496,7 @@ type RemoveRecordResult = {
   - 关联任务当前存在但为 `pending`/`skipped`/`superseded`：只删除历史，不改任务，返回 `taskRestored=false`。
   - 关联任务不存在（理论 FK 异常）：仍成功删除历史并提交，不修改任何任务，返回 `taskRestored=false`。
   - `manual` 记录（`task_id=null`）：只删除历史，返回 `taskRestored=false`。
-- `INVALID_TASK_STATE` 不适用于 `removeRecord`；`removeRecord` 对任意 task 状态均可删除，关联任务非 `done` 返回 `taskRestored=false`，只有 `VERSION_CONFLICT` 才零写入。记录不存在仍返回 `VALIDATION_FAILED` + `reason="HISTORY_NOT_FOUND"`。
-- 记录不存在统一返回 `VALIDATION_FAILED`，`details.reason="HISTORY_NOT_FOUND"`；没有独立顶层 `HISTORY_NOT_FOUND` 错误码。重复补记/删除的幂等语义见 §4.7。
+- `removeRecord` 接受任意关联任务状态。版本冲突抛出 `VERSION_CONFLICT`，记录不存在（含重复删除）抛出 `VALIDATION_FAILED`，`details.reason="HISTORY_NOT_FOUND"`。两种错误均不写入。
 - 历史 `durationSec` 只是记录区间长度，不是“精确专注时长”；task 记录可能是整集的一段，manual 才是整集。
 
 ### 3.9 Schedule DTO（加餐与移动）
@@ -568,7 +572,7 @@ type ScheduleApplyDTO = {
 `GET /health`
 
 ```json
-{ "ok": true, "data": { "version": "0.2.1", "dbOk": true, "bilibiliReachable": true } }
+{ "ok": true, "data": { "version": "0.2.2", "dbOk": true, "bilibiliReachable": true } }
 ```
 
 `GET /settings`、`PATCH /settings`
@@ -602,6 +606,8 @@ type ScheduleApplyDTO = {
 
 `globalDailyMinutesWarning` 为整数分钟，默认 `480`，范围 `60..1440`；传 `null` 表示关闭。由后端读取并计算 `GLOBAL_DAILY_OVERLOAD` 与 `/calendar` 的 `globalOverloaded`，不能只由前端判定。`PATCH /settings` 可单独修改该字段；越界或非整数返回 `VALIDATION_FAILED`。
 
+`longEpisodeMinutes` 为 `1..1440` 的整数，默认 `180`。每天集数模式的首次预览和重排预览读取当前设置，单集剩余预计学习分钟达到阈值时提示 `LONG_EPISODE`。应用时沿用预览中的阈值，警告不改变排期。
+
 `reminderTime` 仍仅由前端消费，后端不调度；关闭 `globalDailyMinutesWarning` 只关闭全局软提示，不影响每课程硬预算。
 
 v1 设置中没有登录态、Cookie 或账号凭据字段；前端不要把“检查登录状态”做成必需流程。v2 登录必须独立开关，并通过合规评审后才能出现。
@@ -616,7 +622,7 @@ v1 设置中没有登录态、Cookie 或账号凭据字段；前端不要把“�
 
 - `limit` 默认 20，最大 50；单个收藏夹最多返回 200 个候选。
 - 收藏夹分页只按 fav 列表分页请求，不逐条展开，避免 N 次上游请求。
-- 公开收藏夹解析是 best-effort：无 Cookie 可能返回空列表或受限结果，失败时前端回退到单门链接/手动添加。私有收藏夹返回 `401 AUTH_REQUIRED`，`details.fallback="manual_import"`；v1 前端不得因此弹出登录框。
+- 公开收藏夹解析是 best-effort：无 Cookie 可能返回空列表或受限结果。私有收藏夹触发 `AUTH_REQUIRED`，`details.fallback="manual_import"`。App 0.2.2 提示改为公开收藏夹或粘贴单视频链接，不弹出登录框。手动填写课程信息仍属目标契约。
 - v1 不保存 Cookie、不要求用户粘贴 Cookie；扫码登录属于 v2，且必须先通过合规评审。
 
 响应：
@@ -682,7 +688,7 @@ v1 设置中没有登录态、Cookie 或账号凭据字段；前端不要把“�
 - 只读，不落库；与创建课程时的服务端拉取一致。
 - `episodes` 返回该来源的**完整**集列表（最多 1000 条），供前端做集数范围选择；`resolve` 里的 `sampleEpisodes` 才是 5 条预览。
 - 单来源最多 1000 集，超过返回 `SOURCE_TOO_LARGE`。
-- `manual` source 直接回显请求中的 episodes，不访问上游。
+- 目标契约中的 `manual` source 直接回显请求中的 episodes，不访问上游。
 - 番剧、直播、专栏、课程类条目不出现在候选里，原因计入 `warnings`。
 
 ### 4.3 课程
@@ -705,7 +711,7 @@ v1 设置中没有登录态、Cookie 或账号凭据字段；前端不要把“�
 }
 ```
 
-手动课程：
+手动课程（目标契约，当前 App 和同进程服务均未接入）：
 
 ```json
 {
@@ -825,6 +831,8 @@ v1 设置中没有登录态、Cookie 或账号凭据字段；前端不要把“�
 只应用元数据差异，返回 Apply 结果中的刷新结构；不写 Task、不重排。
 
 ### 4.5 计划
+
+当前 App 与后端只接通 `daily_episodes`。首次生成和重新排期均使用 §1.3 的 `backend.plans.preview`，用户确认后调用 `backend.plans.apply(preview.changeId)`。下列 §4.5、§4.6 的多模式请求、`expectedVersion` 和 `acceptOverdue` 字段描述目标 HTTP 契约。
 
 `POST /courses/{id}/plan/preview`
 
@@ -960,6 +968,8 @@ v1 设置中没有登录态、Cookie 或账号凭据字段；前端不要把“�
 
 ### 4.6 重排
 
+App 的计划编辑与重排共用 §4.5 的同进程调用。另有仅供显式调用的维护方法 `backend.plans.replanWithActiveSettings(courseId)`。无 active plan 时返回 `null` 且零写入；有 active plan 时按生效参数直接执行 `preview` 和 `apply`，返回 `PlanApplyDTO`。日历补记、改期和删除均不得触发此方法。逾期顺延使用 `tasks.catchUpOverdue()`。
+
 `POST /courses/{id}/reschedule/preview`
 
 ```json
@@ -1055,19 +1065,13 @@ v1 设置中没有登录态、Cookie 或账号凭据字段；前端不要把“�
 { "courseId": "c_01", "episodeId": "ep_01", "watchedOn": "2026-11-25" }
 ```
 
-返回 `HistoryEntryDTO`（`source="manual"`、`taskId=null`、区间 `[0,durationSec)`）。
+返回 `HistoryEntryDTO`。新建记录的 `source="manual"`、`taskId=null`、区间为 `[0,durationSec)`。
 
 - 只支持整集补记；不可用/零时长/异课程集返回 `VALIDATION_FAILED`（`reason="EPISODE_NOT_FOUND"`/`"EPISODE_UNAVAILABLE"`）。
 - `courseId` 可为历史补记课程下拉选中的任意本地课程，不限于主计划页当前编辑的课程；`episodeId` 必须属于该课程。
 - `watchedOn` 最早 `2000-01-01`，最晚上海今天；日期非法/越界返回 `VALIDATION_FAILED`。
-- 同集已有完整记录时返回已有记录（可能是 `task` 记录），不新增、不改日期、不递增课程版本。当前 App 0.2.1 未区分新建与幂等命中，仍显示“已补记”；后续（未实现）才要求提示“已存在整集记录”，不要重复展示为新增。
-- 真正新增 manual 后课程 `version + 1`，有 active plan 时 `plan_stale=1`；写接口本身（同进程 `addManual`）不修改 tasks/plans。
-- App 0.2.1 在 `addManual` 成功后，若该课程存在 active plan，立即调用 `plans.replanWithActiveSettings(courseId)`（内部按生效参数 preview + apply），使今日及以后任务跳过已看集；自动重排失败时保留历史记录，提示用户回到学习计划手动重新排期。
-
-`backend.plans.replanWithActiveSettings(courseId)`
-
-- 进程内维护方法，无 active plan 时返回 `null` 且零写入；有 active plan 时按当前生效参数调用 `preview` 再 `apply`，返回 `PlanApplyDTO`。
-- 供历史补记/删除后的自动同步使用；不做 catch-up，跨日与逾期顺延仍走 `tasks.catchUpOverdue()`。
+- 同集已有完整记录时返回原记录（可能是 `task` 记录），保留观看日期、课程版本和原有计划状态。
+- 新增 manual 后课程 `version + 1`，有 active plan 时 `plan_stale=1`。日历只刷新历史与工作区，提示用户回到对应课程重新预览并应用计划。
 
 `PATCH /history/{recordId}`
 
@@ -1087,7 +1091,7 @@ v1 设置中没有登录态、Cookie 或账号凭据字段；前端不要把“�
 
 - 任意 `source` 均可删除，前端对所有记录显示统一删除入口和二次确认。删除始终删除记录、令课程 `version + 1`，并在有 active plan 时置 `plan_stale=1`；三种写入在同一事务完成，且不自动改 plans。版本不匹配返回 `VERSION_CONFLICT` 且整次零写入。
 - 删除 task 记录时，只有关联任务当前仍为 `done` 才恢复为 `pending`、清空完成字段、递增任务版本并返回 `taskRestored=true`；关联任务为 `pending`/`skipped`/`superseded`，或任务不存在时，只删除历史并返回 `taskRestored=false`，不改任务。已归档计划中的 done 任务也按此恢复，之后重新预览/apply 可接管。
-- 删除 manual 记录只移除补记并返回 `taskRestored=false`。`INVALID_TASK_STATE` 不适用于 `removeRecord`；`removeRecord` 对任意 task 状态均可删除，关联任务非 `done` 返回 `taskRestored=false`，只有 `VERSION_CONFLICT` 才零写入。
+- 删除 manual 记录只移除补记并返回 `taskRestored=false`。`INVALID_TASK_STATE` 不适用于 `removeRecord`。重复删除的错误见 §3.8。
 
 ### 4.8 加餐与移动
 
@@ -1592,7 +1596,7 @@ v1 使用同进程 `backend.stats.get()`；功能入口为 `getStats(driver, tod
 | 400 | `UNSUPPORTED_PLAN_COMBINATION` | 集数模式 + 截止日期 |
 | 400 | `TASK_NOT_PENDING` | 对 done/skipped 执行 progress/complete/skip |
 | 400 | `UNSUPPORTED_MODE` | 非 `daily_episodes` 计划执行 `defer`、`restoreSequenceGap`、schedule 加餐或移动 |
-| 400 | `INVALID_TASK_STATE` | `defer` 目标任务非 pending、不属于 active plan，或同一集存在多个 pending 段；`restoreSequenceGap` 任务非 pending/非 active plan/缺口已变化/修复目标不匹配；schedule move 目标任务非 pending/非 active plan；整次零写入。该错误不适用于 `removeRecord`：任意 task 状态均可删除，关联任务非 done 返回 `taskRestored=false`，只有 `VERSION_CONFLICT` 才零写入 |
+| 400 | `INVALID_TASK_STATE` | `defer` 目标任务非 pending、不属于 active plan，或同一集存在多个 pending 段；`restoreSequenceGap` 任务非 pending/非 active plan/缺口已变化/修复目标不匹配；schedule move 目标任务非 pending/非 active plan；整次零写入。该错误不适用于 `removeRecord`：任意 task 状态均可删除，关联任务非 done 返回 `taskRestored=false` |
 | 400 | `START_DATE_IN_PAST` | 首次计划开始日期早于今天 |
 | 404 | `NOT_FOUND` | 课程、集、任务不存在；实现常具体返回 `COURSE_NOT_FOUND` / `TASK_NOT_FOUND` |
 | 409 | `VERSION_CONFLICT` | 课程/任务/历史 `expectedVersion` 不匹配；schedule apply 仅在课程版本不匹配时返回该错误（预览后任务/计划/进度快照变化属于 `PREVIEW_EXPIRED`） |
@@ -1607,7 +1611,7 @@ v1 使用同进程 `backend.stats.get()`；功能入口为 `getStats(driver, tod
 | 400 | `IMPORT_CONFIRMATION_REQUIRED` | 导入未先 `dryRun` 或未携带有效 `changeId` |
 | 502 | `UPSTREAM_UNAVAILABLE` | B 站超时或异常 |
 | 503 | `UPSTREAM_RATE_LIMITED` | B 站风控/限流 |
-| 401 | `AUTH_REQUIRED` | 私有收藏夹需要登录；v1 的 `details.fallback` 为 `manual_import`，前端只引导手动添加 |
+| 401 | `AUTH_REQUIRED` | 私有收藏夹受限，`details.fallback="manual_import"`；当前可改用公开收藏夹或单视频链接 |
 
 schedule 与 history 的细分拒绝条件通过 `VALIDATION_FAILED.details.reason` 表达，而不是新增顶层错误码：`INSUFFICIENT_PENDING`、`MOVE_TO_PAST`、`MOVE_TO_NON_WORKDAY`、`NO_CHANGE`、`CATCH_UP_REQUIRED`、`NO_WORKDAYS`、`HISTORY_NOT_FOUND`、`EPISODE_NOT_FOUND`、`EPISODE_UNAVAILABLE`、`INVALID_DATE`。`HISTORY_NOT_FOUND` 不是独立顶层错误码。
 
@@ -1615,23 +1619,23 @@ schedule 与 history 的细分拒绝条件通过 `VALIDATION_FAILED.details.reas
 
 - 前端不得计算预算、拆分任务、推导完成状态。
 - v1 前端必须直接 `import` 后端服务；不得为调用业务能力启动或依赖 HTTP 服务、本地端口、Token 或本地鉴权。
-- 前端不得直接请求 B 站；解析、限流与错误映射全在后端。v1 不实现 WBI 签名绕过；遇到签名或风控要求就降级为手动录入。
+- 前端不得直接请求 B 站；解析、限流与错误映射全在后端。遇到签名或风控要求应停止请求并提示原因，禁止绕过限制。手动录入兜底尚待实现。
 - “预计 X 分钟”只用 `plannedMinutes`；不要用倍速二次换算。
 - 分段分钟各自向上取整，合计可能比每日目标多 1–2 分钟，仅展示；不得把合计 `plannedMinutes` 当作 `DAILY_OVERLOAD` 判定依据，判定以服务端 `plannedSec` / `budgetSec` 为准。
 - `daily_episodes` 的时间合计只展示/提示，不构成第二硬约束；前端不得自行显示分钟型 `DAILY_OVERLOAD`。
 - `GLOBAL_DAILY_OVERLOAD`、`/calendar` 的 `globalOverloaded` 与本地超载警告均由后端计算；前端只展示，不得阻断预览/保存/加餐/移动/重排，也不得自动改动其他课程。
-- 更新/删除既有资源（单用户设置除外）带版本；所有写操作携带幂等键属于目标 HTTP 契约，当前 v1 未接入通用重放缓存。当前 App 0.2.1 的历史改期/删除遇到 `VERSION_CONFLICT` 时只在对应卡片显示错误，不自动重拉或重新预览；后续（未实现）才要求重新拉详情/任务并重新预览。
+- 更新/删除既有资源（单用户设置除外）带版本；所有写操作携带幂等键属于目标 HTTP 契约，当前 v1 未接入通用重放缓存。当前 App 0.2.2 的历史改期/删除遇到 `VERSION_CONFLICT` 时只在对应卡片显示错误，不自动重拉或重新预览；后续（未实现）才要求重新拉详情/任务并重新预览。
 - `changeId` 是进程内一次性预览 token；命中后先消费再做业务校验和事务。任何 apply 失败（包括 `VERSION_CONFLICT`、业务拒绝和事务回滚）都必须重新预览，不能按原参数重试同一 `changeId`。它与未来 HTTP `Idempotency-Key` 响应缓存分离；后者不能复用已消费 token。
 - 今日页只渲染日查询操作（逻辑契约 `GET /day/{date}`）的返回结果；不要自行按 active plan 拼接。
 - 今日区分别展示“待完成 N 集/个”（pending 计数）与“已完成 M 集/个”（`doneCount`）；`taskCount` 含历史完成记录，不得当作每日集数。
 - 当前手机端“跳过”按钮映射 `defer`（队列顺延），不是终态 `skip`；终态 `skip` 未接入当前手机端，不得在文案中把两者混为一谈。
 - `CourseDetail.sequenceGap` 是显式修复提示，不是自动重排信号。`repair.kind="restore_task"` 时只能经原生二次确认调用 `backend.tasks.restoreSequenceGap(taskId, taskVersion)`，随后刷新课程与日程板，不修改 `dailyEpisodes`；`repair.kind="replan"` 时只允许跳转到既有“预览重新排期”流程，不得自动 apply。无缺口时不得显示顺序提示。
-- 重排前必须让用户选择 `positionPolicy`；不得默认把位置当作完成。
+- 目标重排契约要求用户选择 `positionPolicy`。当前 App 未接入播放位置策略，禁止默认把位置当作完成。
 - 加餐必须使用 `backend.schedule.previewExtra` → 用户确认 → `backend.schedule.apply`；移动必须由一次“移到这里”操作内部调用 `backend.schedule.previewMove` → `backend.schedule.apply`，不展示独立移动预览/确认层。二者都不得直接改本地任务日期，也不得调用已不在 v1 范围内的即时 `PATCH move`。
 - 加餐 `count` 必须按后端 `1..50` 校验；今天不是工作日时，界面必须同时展示 `targetDate` 与 `firstWorkday`，并以 `firstWorkday` 解释实际排期。
-- 历史改期/删除必须使用 `watch_records.version`（`HistoryEntryDTO.version`）；所有记录均显示删除入口，并使用统一二次确认：“若关联任务当前仍为已完成，则恢复待完成；否则只删除历史记录，需重新预览/apply 更新排期”。
+- 历史改期/删除必须使用 `watch_records.version`（`HistoryEntryDTO.version`）。所有记录均显示删除入口，统一二次确认并说明任务恢复条件。
 - 删除成功后必须按 `taskRestored` 提示：`true` 表示任务已恢复为待完成并提醒重新预览/apply；`false` 表示只删除历史（manual、关联任务已为 pending/skipped/superseded、或任务不存在），不得提示任务状态变化。不得按 `source` 隐藏删除入口或显示来源。
-- 补记成功不等于自动重排；若课程 `planStale=true`，界面必须提示用户回到学习计划重新预览/应用。整集基线只由 manual 完整记录派生，不能用 `positionSec` 或 task 记录代替。
+- 补记、改期、删除均不自动重排。补记或删除后提示用户回到学习计划重新预览并应用已有计划。整集基线只由 manual 完整记录派生，不能用 `positionSec` 或 task 记录代替。
 
 ## 7. 尚未冻结
 

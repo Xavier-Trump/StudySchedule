@@ -21,7 +21,7 @@
 - **ScheduledDate**：当前实际执行日期。加餐、移动（调整日期）、`defer` 和自动顺延 `catchUpOverdue` 都会修改它；它们都会重铺 active plan 的 pending 队列日期，但语义不同。
 - **PositionSec**：某集“续播位置”，单调递增，仅用于回到 B 站续播，不代表完成。
 - **Extra（加餐）**：用户显式给今天/下一工作日增加一次性 pending 容量的日期动作，不改变 `dailyEpisodes` 基准。
-- **Move（调整日期）**：用户长按 pending 任务卡片约 350ms 选中它，再在目标日期卡上点“移到这里”，直接 apply 把一个 pending 任务移到另一个工作日，并重铺目标日之后的 pending；不是终端 `skip`、`defer` 或重新排期。点按卡片不会触发移动；App 0.2.1 不提供手势移动、滑动框或移动确认层，`move` 后端契约本身不变。
+- **Move（调整日期）**：用户长按 pending 任务卡片约 350ms 选中它，再在目标日期卡上点“移到这里”，直接 apply 把一个 pending 任务移到另一个工作日，并重铺目标日之后的 pending；不是终端 `skip`、`defer` 或重新排期。点按卡片不会触发移动；App 0.2.2 不提供手势移动、滑动框或移动确认层，`move` 后端契约本身不变。
 - **WatchRecord（历史记录）**：`watch_records` 中的一条观看记录，来源为 `task`（完成任务自动写入）或 `manual`（用户手动整集补记）。
 - **Workday**：从开始日期起，排除每周休息日与 `skipDates` 后的日期。
 - **Overdue**：任务日期晚于截止日期，只出现在不可行预览中。
@@ -83,7 +83,7 @@
 - **I13 守卫不静默**：生成循环耗尽仍未排完时必须抛 `PLAN_TOO_LONG`，绝不返回截断计划。
 - **I14 可见性**：日期查询必须包含所有**非软删除课程**的非 superseded 任务；不能因为旧计划归档而让 done/skipped 或遗留 pending 消失。软删除课程的历史仍保留在库中，但默认不进入日历与统计。
 - **I15 整集基线**：只有 `source='manual'`、`start_sec=0`、`end_sec` 精确等于当前 `episodes.duration_sec` 的 `watch_records` 才能派生 `watchedCompletely=true`。任务完成记录、部分位置、`episode_progress.position_sec` 均不得触发整集跳过。
-- **I16 历史可编辑边界**：`watch_records` 的 `task` 与 `manual` 均可改 `watched_on`，也均可删除。改期不得改写任务区间、任务状态或计划版本。删除始终在同一事务删除记录、令 `courses.version + 1`，并在存在 active plan 时置 `plan_stale=1`；不自动改 plans。若 `task_id` 非空且关联任务当前存在且 `status='done'`（含已归档计划），同事务恢复 `done -> pending`，清空 `skip_reason`/`completed_at`/`completed_by`/`completed_position_sec`，任务 `version + 1`、`updated_at=now`，结果为 `taskRestored=true`。若关联任务当前为 `pending`/`skipped`/`superseded`、任务不存在，或记录为 `manual`，则只删除记录，不改任何任务，结果为 `taskRestored=false`。`INVALID_TASK_STATE` 不适用于 `removeRecord`；`removeRecord` 对任意 task 状态均可删除，关联任务非 `done` 返回 `taskRestored=false`，只有 `VERSION_CONFLICT` 才零写入。
+- **I16 历史可编辑边界**：`watch_records` 的 `task` 与 `manual` 均可改 `watched_on`，也均可删除。改期不得改写任务区间、任务状态或计划版本。删除始终在同一事务删除记录、令 `courses.version + 1`，并在存在 active plan 时置 `plan_stale=1`；不自动改 plans。若 `task_id` 非空且关联任务当前存在且 `status='done'`（含已归档计划），同事务恢复 `done -> pending`，清空 `skip_reason`/`completed_at`/`completed_by`/`completed_position_sec`，任务 `version + 1`、`updated_at=now`，结果为 `taskRestored=true`。若关联任务当前为 `pending`/`skipped`/`superseded`、任务不存在，或记录为 `manual`，则只删除记录，不改任何任务，结果为 `taskRestored=false`。`INVALID_TASK_STATE` 不适用于 `removeRecord`；`removeRecord` 对任意 task 状态均可删除，关联任务非 `done` 返回 `taskRestored=false`。
 
 ## 4. 数值与时间
 
@@ -112,7 +112,7 @@ minDailyMinutes = ceil(noteMilli / speedMilli)
 
   保证 `budgetSec >= 60`。倍速 0.5、笔记系数 3.0 时为 6 分钟。
 - `dailyMinutes` 取值 `minDailyMinutes..1440`；`dailyEpisodes` 取值 `1..50`；`speed` 取值 `0.5..3.0`；`noteFactor` 取值 `1.0..3.0`。
-- `LONG_EPISODE` 阈值固定为 180 分钟（设置项可改），不依赖 `dailyMinutes`，因此集数模式也能判定。
+- `LONG_EPISODE` 阈值由后端读取设置项 `longEpisodeMinutes`（默认 180），不依赖 `dailyMinutes`，因此集数模式也能判定。
 - 时区固定 `Asia/Shanghai`；`dayStartHour` 预留，v1 不启用。
 
 ### 4.1 开始日期规则
@@ -288,7 +288,7 @@ function buildEpisodePlan(remainders, params, completedByDate):
 - 显式加餐（§6.6）只在今天或下一工作日叠加一次性容量，后续日期回到 `dailyEpisodes` 基准；目标/首日可出现超集数警告，但不得改变 `dailyEpisodes`。
 - 满 `dailyEpisodes` 集后当天立即停止，即使还有时间或用户可继续观看；正常生成永不主动超过集数上限。
 - `dailyMinutes` 必须为 `null`。时间不参与装箱；当天合计分钟只用于展示/提示，不构成第二硬约束，也不产生分钟型 `DAILY_OVERLOAD`。
-- 单集剩余内容的预计分钟达到 `LONG_EPISODE_THRESHOLD_MIN`（默认 180）时输出 `LONG_EPISODE` 警告，不改变计划。
+- 单集剩余内容的预计分钟达到后端读取的 `longEpisodeMinutes`（默认 180）时输出 `LONG_EPISODE` 警告，不改变计划。
 - 若移动、加餐或历史 `blocked` 任务使某日实际集数（不同 `episodeId`）超过该计划上限，日期查询与 schedule 预览/apply 响应返回 `DAILY_EPISODE_OVERLOAD`；不撤销操作，也不自动改动计划。
 - 集数模式不支持截止日期；传入 `deadline` 返回 `UNSUPPORTED_PLAN_COMBINATION`。
 
@@ -940,13 +940,13 @@ CREATE INDEX ix_watch_records_course_watched_on ON watch_records(course_id, watc
 
 schedule 和历史服务的细分条件通过 `VALIDATION_FAILED.details.reason` 表达：`INSUFFICIENT_PENDING`、`MOVE_TO_PAST`、`MOVE_TO_NON_WORKDAY`、`NO_CHANGE`、`CATCH_UP_REQUIRED`、`NO_WORKDAYS`、`HISTORY_NOT_FOUND`、`EPISODE_NOT_FOUND`、`EPISODE_UNAVAILABLE`、`INVALID_DATE`。不存在的任务/课程仍优先使用 `TASK_NOT_FOUND`/`COURSE_NOT_FOUND`；历史记录不存在统一为 `VALIDATION_FAILED` + `reason="HISTORY_NOT_FOUND"`，没有独立的 `HISTORY_NOT_FOUND` 顶层错误码。
 
-`INVALID_TASK_STATE` 不适用于 `removeRecord`：`removeRecord` 对任意 task 状态均可删除，关联任务非 `done` 返回 `taskRestored=false`，只有 `VERSION_CONFLICT` 才零写入。任何来源的记录均删除成功；仅当关联任务当前仍为 `done` 时返回 `taskRestored=true` 并恢复任务。
+`removeRecord` 接受任意关联任务状态。历史记录不存在时返回 `VALIDATION_FAILED`（`details.reason="HISTORY_NOT_FOUND"`），版本冲突时返回 `VERSION_CONFLICT`，两者均零写入。
 
 同一 `DEADLINE_INFEASIBLE` 在预览是警告、在未确认保存时是错误；文档与接口必须按上下文标注。
 
 ## 13. 统计口径
 
-### 13.1 本地观看用时（App 0.2.1 已实现）
+### 13.1 本地观看用时（App 0.2.2 已实现）
 
 - 只读 `watch_records`；不混入任务 `planned_minutes`、`episode_progress.position_sec`、B 站个人观看历史或远端数据。
 - 每条记录按 `[start_sec,end_sec)` 处理，并裁剪到所属 `episodes.duration_sec`；空区间、零时长或越界后无有效长度的记录不计。
@@ -1000,7 +1000,7 @@ schedule 和历史服务的细分条件通过 `VALIDATION_FAILED.details.reason`
 - 手动补记只接受整集、可用、非零时长、日期 `2000-01-01..上海今天`；重复完整记录返回已有记录且不递增课程版本；task 完整记录也可能被幂等返回。
 - 观看用时统计：空库日期边界正确；跨越历史/本周/本月的记录分别汇总；同集重叠 task/manual 区间并集去重并裁剪集时长；零记录课程保留、隐藏课程排除；排序稳定；调用前后 `watch_records`/`tasks`/`courses` 不变。
 - 新增 manual 或删除任一记录递增课程版本并在 active plan 下置 `plan_stale=1`；`updateDate` 只改历史行，不递增课程版本、不改任务、不改 `plan_stale`。删除 task 记录时，只有关联任务当前仍为 `done` 才在同事务恢复 pending、清空完成字段、任务 `version + 1` 并返回 `taskRestored=true`；manual 删除返回 `taskRestored=false`，不修改任务。
-- `INVALID_TASK_STATE` 不适用于 `removeRecord`；`removeRecord` 对任意 task 状态均可删除，关联任务非 `done` 返回 `taskRestored=false`，只有 `VERSION_CONFLICT` 才零写入。删除 task 记录时：关联任务为 `pending`/`skipped`/`superseded` 返回 `{removed:true,taskRestored:false}` 且不改任务；任务不存在也仍删除记录；已归档计划中的 done 任务恢复返回 `taskRestored=true`。所有成功路径都在同一事务内递增课程版本并置 active plan stale，且不自动重排。
+- `removeRecord` 按 I16 处理各类任务状态，不能因任务状态返回 `INVALID_TASK_STATE`。重复删除已移除的历史记录时返回 `HISTORY_NOT_FOUND`（`VALIDATION_FAILED.details.reason`），不得再次递增课程版本。
 - 只有 `source=manual` 且精确覆盖 `[0,duration)` 的记录派生 `watchedCompletely`；task 完成记录、部分区间、`position_sec` 均不得触发整集跳过。
 - 整集基线重排时跳过该集且不生成替代映射；删除 manual 补记后该集未覆盖区间重新进入计划；新增/删除 manual 补记本身不自动改 tasks，删除 task 记录则按 I16 仅在任务仍 `done` 时恢复任务，否则只删历史。
 
@@ -1055,14 +1055,14 @@ schedule 和历史服务的细分条件通过 `VALIDATION_FAILED.details.reason`
 47. 今天为休息日、加餐 2 集 -> `targetDate=今天`、`firstWorkday=下一工作日`、`days` 含空的今天；任务只落在 `firstWorkday`，并返回 `EXTRA_TARGET_MOVED_TO_WORKDAY`。
 48. 7 个 pending、每天 3 集；把第 2 天任务移到第 1 天 -> 第 1 天桶 4 集（超基准 1），第 2 天之后从下一工作日按 3 集重铺；done/skipped 不变，只有日期实际变化的 pending `version + 1` 并写事件，日期未变的 pending 不更新版本/时间、不写事件。
 49. 每天 3 集、源日原 3 集；把源日一个任务移到更晚日期且没有回填 -> 源日剩 2 个 pending，返回 `SOURCE_DAY_UNDERFILLED`，details 为 `remainingEpisodeCount=2, capacity=3`。
-50. 移动目标日或原日期是休息日/skipDate/过去日期 -> 分别返回 `MOVE_TO_NON_WORKDAY`/`MOVE_TO_PAST`，零写入；目标等于原日期返回 `NO_CHANGE`。
+50. 无 `CATCH_UP_REQUIRED` 时，移动目标日为休息日/skipDate/过去日期 -> 分别返回 `MOVE_TO_NON_WORKDAY`/`MOVE_TO_PAST`，零写入；目标等于原日期返回 `NO_CHANGE`。若课程存在可顺延逾期 pending（包括被移动任务本身已逾期），`previewMove` 返回 `CATCH_UP_REQUIRED` 且零写入；blocked 逾期 pending 不触发该 guard。
 51. 预览后完成任务或修改 `episode_progress` 再 apply -> `PREVIEW_EXPIRED`；课程版本变化 -> `VERSION_CONFLICT`；两种失败都零写入，旧 `changeId` 不能再次使用。
 52. 手动补记第 1 集整集、每天 2 集重排 94 集课程 -> 第 1 集无新任务，计划从第 2 集开始；删除补记后再重排 -> 第 1 集重新进入计划。
 53. 只完成第 1 集的一个任务、未手动补记整集 -> 下一次重排不得把第 1 集判为整集已看，未覆盖区间仍进入计划。
 54. 修改 task 历史记录日期 -> `watch_records.watched_on` 改变、record `version + 1`，但 `tasks` 行与 `courses.version` 不变；删除该任务仍为 `done` 的 task 记录 -> 成功 `{removed:true,taskRestored:true}`，记录删除、任务恢复 pending、完成字段清空、任务与课程版本各 `+1`，active plan 标记 stale。
 55. 删除 manual 记录 -> 成功 `{removed:true,taskRestored:false}`，记录删除、课程版本 `+1`；tasks 行不变，重新预览后该集可恢复。
 56. task 记录关联任务当前为 `pending`、`skipped` 或 `superseded` -> 删除成功 `{removed:true,taskRestored:false}`，记录删除、课程版本 `+1`、active plan stale，任务行逐字段不变。
-57. task 记录关联任务不存在 -> 仍删除记录并成功 `{removed:true,taskRestored:false}`，不修改任何任务，课程版本 `+1`、active plan stale；`INVALID_TASK_STATE` 不适用于 `removeRecord`，只有 `VERSION_CONFLICT` 才零写入。
+57. task 记录关联任务不存在 -> 仍删除记录并成功 `{removed:true,taskRestored:false}`，不修改任何任务，课程版本 `+1`、active plan stale；`INVALID_TASK_STATE` 不适用于 `removeRecord`。
 58. 已归档计划中的 task 记录关联任务仍为 `done` -> 删除成功 `{removed:true,taskRestored:true}`，任务恢复 pending；下一次预览/apply 可接管该任务。
 59. 删除仍为 done 的 task 历史并恢复其任务为 pending 后重新预览 -> 对应集与未完成区间重新进入计划，不得因曾存在 task 记录继续跳过。
 

@@ -4,7 +4,7 @@ export * from "./numeric.ts";
 export * from "./intervals.ts";
 export * from "./date.ts";
 export * from "./planState.ts";
-export * from "./planner.ts";
+export { planCourse, buildMinutePlan, buildEpisodePlan, coverageOk } from "./planner.ts";
 export * from "./coverage.ts";
 export * from "./mapping.ts";
 export * from "./materialize.ts";

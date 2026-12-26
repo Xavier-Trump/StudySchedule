@@ -438,15 +438,35 @@ test("remove manual 后该集重新进入计划，仍能正常 apply", () => {
     assert.deepEqual(removed, { removed: true, taskRestored: false });
 
     const courseAfterRemove = backend.courses.get(COURSE_ID);
+    assert.ok(courseAfterRemove);
     assert.equal(
-      courseAfterRemove?.version,
+      courseAfterRemove.version,
       Number(courseBeforeRemove.version) + 1,
     );
-    assert.equal(courseAfterRemove?.planStale, true);
+    assert.equal(courseAfterRemove.planStale, true);
     const remaining = driver
       .prepare("SELECT COUNT(*) AS count FROM watch_records")
       .get<{ count: number }>();
     assert.equal(remaining?.count, 0);
+
+    assert.throws(
+      () => history.removeRecord(manual.id, manual.version),
+      (error: unknown) => {
+        assert.equal(error instanceof BackendError, true);
+        assert.equal((error as BackendError).code, "VALIDATION_FAILED");
+        assert.equal(
+          (error as BackendError).details.reason,
+          "HISTORY_NOT_FOUND",
+        );
+        return true;
+      },
+    );
+    assert.equal(
+      backend.courses.get(COURSE_ID)?.version,
+      courseAfterRemove.version,
+    );
+    assert.equal(backend.courses.get(COURSE_ID)?.planStale, true);
+    assert.equal(watchCount(driver), 0);
 
     const preview = backend.plans.preview(COURSE_ID, {
       dailyEpisodes: 1,

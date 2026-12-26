@@ -1,5 +1,9 @@
 import { PlannerError } from "../../../planner-core/src/errors.ts";
-import { planCourse } from "../../../planner-core/src/planner.ts";
+import {
+  assertSupersessionCoverage,
+  type SupersessionMapping,
+} from "../../../planner-core/src/mapping.ts";
+import { planCourseWithSettings } from "../../../planner-core/src/planner.ts";
 import type {
   CourseInput,
   DailyEpisodesParams,
@@ -30,7 +34,7 @@ import {
   createPreviewTokenStore,
   PREVIEW_TOKEN_TTL_MS,
 } from "./previewTokenStore.ts";
-import { getSettings } from "./settings.ts";
+import { getSettings, type Settings } from "./settings.ts";
 
 const POSITION_POLICY = "replan_full" as const;
 const RESCHEDULE_REASON = "reschedule";
@@ -126,6 +130,7 @@ interface StoredPreview {
   courseVersion: number;
   previewDate: string;
   params: DailyEpisodesParams;
+  longEpisodeMinutes: number;
   basePlanId: string | null;
   basePlanVersion: number | null;
   nextPlanVersion: number;
@@ -140,7 +145,7 @@ interface PreviewPlanMeta {
 
 interface InsertedTasks {
   taskCount: number;
-  originMappings: Map<string, string[]>;
+  taskIdsByPreviewId: Map<string, string>;
 }
 
 export interface PlansService {
@@ -393,35 +398,34 @@ function validatePreviewInput(input: PlanPreviewInput | undefined): void {
 }
 
 function resolveParams(
-  driver: SqliteDriver,
+  settings: Settings,
   input: PlanPreviewInput | undefined,
   previewDate: string,
   activePlan: ActivePlanInfo | null,
 ): DailyEpisodesParams {
-  const settings = activePlan === null ? getSettings(driver) : null;
   return {
     mode: "daily_episodes",
     dailyMinutes: null,
     dailyEpisodes:
       input?.dailyEpisodes ??
       activePlan?.dailyEpisodes ??
-      settings!.defaultDailyEpisodes,
+      settings.defaultDailyEpisodes,
     deadline: null,
     maxDailyMinutes: null,
     speed:
       input?.speed ??
       activePlan?.speed ??
-      settings!.defaultSpeed,
+      settings.defaultSpeed,
     noteFactor:
       input?.noteFactor ??
       activePlan?.noteFactor ??
-      settings!.defaultNoteFactor,
+      settings.defaultNoteFactor,
     startDate: input?.startDate ?? previewDate,
     restWeekdays: [
       ...(
         input?.restWeekdays ??
         activePlan?.restWeekdays ??
-        settings!.defaultRestWeekdays
+        settings.defaultRestWeekdays
       ),
     ],
     skipDates: [...(activePlan?.skipDates ?? [])],
@@ -440,14 +444,18 @@ function runPlanCourse(
   courseInput: CourseInput,
   params: DailyEpisodesParams,
   previewDate: string,
+  longEpisodeMinutes: number,
 ): CorePlanPreview {
   try {
-    return planCourse({
-      today: previewDate,
-      course: courseInput,
-      params,
-      positionPolicy: POSITION_POLICY,
-    });
+    return planCourseWithSettings(
+      {
+        today: previewDate,
+        course: courseInput,
+        params,
+        positionPolicy: POSITION_POLICY,
+      },
+      longEpisodeMinutes,
+    );
   } catch (error) {
     if (error instanceof PlannerError) mapPlannerError(error);
     throw error;
@@ -562,49 +570,22 @@ function buildInputFingerprint(courseInput: CourseInput): string {
   });
 }
 
-function assertPreviewCoverage(
+function validatedMappings(
   courseInput: CourseInput,
   preview: CorePlanPreview,
-): void {
+): SupersessionMapping[] {
   if (!preview.coverageOk) {
     fail("COVERAGE_MISMATCH", "计划覆盖校验失败，不能应用");
   }
 
-  const episodes = new Map(
-    courseInput.episodes.map((episode) => [episode.id, episode]),
-  );
-  for (const day of preview.days) {
-    for (const task of day.tasks) {
-      const episode = episodes.get(task.episodeId);
-      if (!episode) {
-        fail("COVERAGE_MISMATCH", "计划任务引用了不存在的集", {
-          episodeId: task.episodeId,
-        });
-      }
-      if (
-        episode.available === false ||
-        episode.durationSec <= 0 ||
-        episode.excludedFromPlan === true
-      ) {
-        fail("COVERAGE_MISMATCH", "不可排集出现在计划任务中", {
-          episodeId: episode.id,
-        });
-      }
-      if (
-        !Number.isInteger(task.startSec) ||
-        !Number.isInteger(task.endSec) ||
-        task.startSec < 0 ||
-        task.endSec <= task.startSec ||
-        task.endSec > episode.durationSec
-      ) {
-        fail("COVERAGE_MISMATCH", "计划任务区间不属于对应集", {
-          episodeId: episode.id,
-          startSec: task.startSec,
-          endSec: task.endSec,
-          durationSec: episode.durationSec,
-        });
-      }
-    }
+  if (preview.splitDoneTasks.length !== 0) {
+    fail("COVERAGE_MISMATCH", "replan_full 不应生成完成前缀");
+  }
+  try {
+    return assertSupersessionCoverage(courseInput, preview, POSITION_POLICY);
+  } catch (error) {
+    if (error instanceof PlannerError) mapPlannerError(error);
+    throw error;
   }
 }
 
@@ -718,7 +699,7 @@ function insertPlanTasks(
        created_at,updated_at)
      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
   );
-  const originMappings = new Map<string, string[]>();
+  const taskIdsByPreviewId = new Map<string, string>();
   let taskCount = 0;
 
   for (const day of preview.days) {
@@ -750,14 +731,12 @@ function insertPlanTasks(
         planId,
       });
       if (task.originTaskId !== null) {
-        const newTaskIds = originMappings.get(task.originTaskId) ?? [];
-        newTaskIds.push(taskId);
-        originMappings.set(task.originTaskId, newTaskIds);
+        taskIdsByPreviewId.set(task.previewId, taskId);
       }
     }
   }
 
-  return { taskCount, originMappings };
+  return { taskCount, taskIdsByPreviewId };
 }
 
 function supersedeOldPendingTasks(
@@ -793,59 +772,30 @@ function supersedeOldPendingTasks(
 function insertSupersessions(
   driver: SqliteDriver,
   token: StoredPreview,
-  courseInput: CourseInput,
-  preview: CorePlanPreview,
-  originMappings: Map<string, string[]>,
+  mappings: SupersessionMapping[],
+  taskIdsByPreviewId: Map<string, string>,
   timestamp: string,
 ): void {
-  const supersedeIds = new Set(preview.supersedeTaskIds);
-  const watchedEpisodeIds = new Set(
-    courseInput.episodes
-      .filter(
-        (episode) =>
-          episode.watchedCompletely === true &&
-          episode.available !== false &&
-          episode.durationSec > 0 &&
-          episode.excludedFromPlan !== true,
-      )
-      .map((episode) => episode.id),
-  );
-  for (const oldTaskId of originMappings.keys()) {
-    if (!supersedeIds.has(oldTaskId)) {
-      fail("COVERAGE_MISMATCH", "新任务来源不在待替代任务集合中", {
-        oldTaskId,
-      });
-    }
-  }
-  const byId = taskMap(courseInput);
-  for (const oldTaskId of supersedeIds) {
-    if (originMappings.has(oldTaskId)) continue;
-    const oldTask = byId.get(oldTaskId);
-    if (oldTask && watchedEpisodeIds.has(oldTask.episodeId)) continue;
-    fail("COVERAGE_MISMATCH", "旧 pending 任务没有生成替代映射", {
-      oldTaskId,
-    });
-  }
-
   const insert = driver.prepare(
     `INSERT INTO task_supersessions
       (old_task_id,new_task_id,reason,created_at)
      VALUES (?,?,?,?)`,
   );
-  for (const [oldTaskId, newTaskIds] of originMappings) {
-    for (const newTaskId of newTaskIds) {
-      const result = insert.run(
-        oldTaskId,
-        newTaskId,
-        RESCHEDULE_REASON,
-        timestamp,
-      );
-      ensureOneChange(result, "替代映射冲突，请重新预览", {
-        courseId: token.courseId,
-        oldTaskId,
-        newTaskId,
+  for (const mapping of mappings) {
+    const newTaskId = taskIdsByPreviewId.get(mapping.newTaskId);
+    if (!newTaskId) {
+      fail("COVERAGE_MISMATCH", "替代映射缺少新任务", {
+        previewId: mapping.newTaskId,
       });
     }
+    const reason =
+      mapping.reason === "REPLAN" ? RESCHEDULE_REASON : mapping.reason;
+    const result = insert.run(mapping.oldTaskId, newTaskId, reason, timestamp);
+    ensureOneChange(result, "替代映射冲突，请重新预览", {
+      courseId: token.courseId,
+      oldTaskId: mapping.oldTaskId,
+      newTaskId,
+    });
   }
 }
 
@@ -877,8 +827,14 @@ export function createPlansService(
       courseRow,
       activePlan?.version ?? null,
     );
-    const params = resolveParams(driver, input, previewDate, activePlan);
-    const corePreview = runPlanCourse(courseInput, params, previewDate);
+    const settings = getSettings(driver);
+    const params = resolveParams(settings, input, previewDate, activePlan);
+    const corePreview = runPlanCourse(
+      courseInput,
+      params,
+      previewDate,
+      settings.longEpisodeMinutes,
+    );
     const nextPlanVersion = loadNextPlanVersion(driver, courseId);
     const inputFingerprint = buildInputFingerprint(courseInput);
 
@@ -889,6 +845,7 @@ export function createPlansService(
         courseVersion: Number(courseRow.version),
         previewDate,
         params: cloneParams(params),
+        longEpisodeMinutes: settings.longEpisodeMinutes,
         basePlanId: activePlan?.id ?? null,
         basePlanVersion: activePlan?.version ?? null,
         nextPlanVersion,
@@ -967,13 +924,11 @@ export function createPlansService(
         courseInput,
         cloneParams(token.params),
         token.previewDate,
+        token.longEpisodeMinutes,
       );
-      assertPreviewCoverage(courseInput, recomputed);
+      const mappings = validatedMappings(courseInput, recomputed);
       if (recomputed.finishDate === null) {
         fail("PLAN_CANNOT_PROGRESS", "计划没有生成任何任务");
-      }
-      if (recomputed.splitDoneTasks.length !== 0) {
-        fail("COVERAGE_MISMATCH", "replan_full 不应生成完成前缀");
       }
 
       const planId =
@@ -1029,9 +984,8 @@ export function createPlansService(
       insertSupersessions(
         driver,
         token,
-        courseInput,
-        recomputed,
-        inserted.originMappings,
+        mappings,
+        inserted.taskIdsByPreviewId,
         timestamp,
       );
 

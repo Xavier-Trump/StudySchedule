@@ -19,7 +19,7 @@ const M_FAVORITE_PATH_PATTERN = /^\/favlist\/?$/;
 const M_SPACE_FAVORITE_PATH_PATTERN = /^\/space\/([^/]+)\/favlist\/?$/;
 const MAX_REDIRECTS = 6;
 const UPSTREAM_USER_AGENT =
-  "KaoyanStudyPlanner/0.2.1 (metadata-only; no login; in-process client)";
+  "KaoyanStudyPlanner/0.2.2 (metadata-only; no login; in-process client)";
 
 export interface FetchResponseLike {
   status: number;
@@ -765,7 +765,7 @@ export function normalizeFavoritePagePayload(
     if (code === -101 || code === -403 || code === 11010) {
       fail(
         "AUTH_REQUIRED",
-        "该收藏夹不是公开的，请改为公开、手动添加课程，或稍后重试",
+        "该收藏夹不是公开的，请改为公开收藏夹，或在上方粘贴单门视频链接导入",
         {
           fallback: "manual_import",
           mediaId,
@@ -922,7 +922,7 @@ function mapFavoriteHttpStatus(status: number, mediaId: string): void {
   if (status === 401 || status === 403) {
     fail(
       "AUTH_REQUIRED",
-      "该收藏夹不是公开的，请改为公开、手动添加课程，或稍后重试",
+      "该收藏夹不是公开的，请改为公开收藏夹，或在上方粘贴单门视频链接导入",
       {
         fallback: "manual_import",
         mediaId,

@@ -888,6 +888,10 @@ test("空收藏夹、私有/无权限与不存在分别返回稳定结果", asyn
               (error as BackendError).details.fallback,
               "manual_import",
             );
+            assert.equal(
+              (error as BackendError).message,
+              "该收藏夹不是公开的，请改为公开收藏夹，或在上方粘贴单门视频链接导入",
+            );
           }
           return true;
         },

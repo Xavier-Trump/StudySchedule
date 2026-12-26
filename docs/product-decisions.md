@@ -229,7 +229,7 @@
 - 历史按上海日历日期分组查询，单次范围最多 62 天；无记录的日期也返回空日条目。软删除课程默认不出现在历史列表。
 - 每条记录都可修改 `watchedOn`，包括 `task` 与 `manual`。改期只更新历史行的 `watchedOn`、`version`、`updated_at`，**不**修改 `tasks`、不递增课程版本、不改变 `plan_stale`；因此任务完成记录的历史日期可以与其任务日期不同。
 - 所有来源的记录都可删除，并使用统一二次确认。删除始终在单个原子事务内删除 `watch_records` 行、递增课程版本，并在存在 active 计划时置 `plan_stale=1`；不自动重排。若记录关联 `task`，再按任务当前状态分支：任务仍为 `done`（含已归档计划）时恢复 `pending`，清空 `skip_reason`、`completed_at`、`completed_by`、`completed_position_sec`，`version + 1`，`updated_at=now`，返回 `taskRestored=true`；任务为 `pending`/`skipped`/`superseded` 时只删除历史，任务不变，返回 `false`；关联任务不存在时仍删除历史成功，返回 `false`。manual 记录不改变任务，返回 `false`。
-- `INVALID_TASK_STATE` 不适用于 `removeRecord`：任意 task 状态均可删除，关联任务非 `done` 返回 `taskRestored=false`，只有 `VERSION_CONFLICT` 才零写入。删除 task 记录不是无条件撤销完成：只有任务当前仍为 `done` 时才恢复，其他情况只删历史，也不能据此声称对应集必定重新进入计划。
+- 关联任务缺失时仍可删除历史。历史记录本身不存在或版本冲突时，删除失败且零写入。具体错误见 [API 契约](api-contract.md) §3.8。
 - 新增 manual 记录和删除任一记录都会递增课程版本；但不会自动修改计划，用户需要回到计划页重新预览/应用后才会改变排期。
 
 ### 8.3 整集已看基线
@@ -301,7 +301,7 @@ M1 必须交付：
 - D4/D5：Expo（RN + TS）同进程骨架；前端直接 import 后端 service；不启动 HTTP 服务、不做本地鉴权；SQLite 访问经 `SqliteDriver` 端口，适配 expo-sqlite 同步 API；`planner-core` 作为唯一排期实现被 CLI、后端与 Expo 共用。
 - D5 发布链路：Expo Go 用于扫码调试；M1 至少产出可安装的 EAS 云构建 APK，并在正式构建上复核 `allowBackup=false`、深链和 SQLite 行为。Expo Go 不作验收交付物。
 - D6：active `daily_episodes` 的加餐预览/apply 与移动内部 `previewMove`/`apply`、`changeId` + 课程版本并发校验、`done`/`skipped`/`superseded` 冻结；D7 历史删除仅在任务仍 done 时恢复 pending，目标日超基准与源日欠载 warning；前后端共享同一 `planner-core` 排期结果，不得在前端另算日期。
-- D7：schema v2 `watch_records`、历史月度查询/改期/删除/整集补记、`watchedCompletely` 整集基线跳过、删除后 `plan_stale` 提示；所有来源记录可删，删除始终移除记录并置 stale，只有关联任务当前仍 done 时才恢复 pending；pending/skipped/superseded/缺失任务/manual 均返回 `taskRestored=false`。`INVALID_TASK_STATE` 不适用于 `removeRecord`；`removeRecord` 对任意 task 状态均可删，关联任务非 done 为 `taskRestored=false`，只有 `VERSION_CONFLICT` 才零写入；部分位置基线不计入。
+- D7：schema v2 `watch_records`、历史月度查询/改期/删除/整集补记、`watchedCompletely` 整集基线跳过、删除后 `plan_stale` 提示及 §8 的关联任务恢复条件。部分观看位置不计入整集基线。
 - D8：只读 `backend.stats.get()`；按可见课程 `watch_records` 的区间并集输出全部、本周、本月及分课程用时；本周为周一至周日，本月为自然月；隐藏课程排除；不混入计划分钟、`positionSec` 或 B 站个人历史。
 
 M1 不实现：

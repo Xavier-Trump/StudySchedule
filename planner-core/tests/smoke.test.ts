@@ -1,6 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  assertSupersessionCoverage,
+  buildSupersessionMappings,
   planCourse,
   type CourseInput,
   type DailyEpisodesParams,
@@ -232,6 +234,7 @@ test("watchedCompletely 首集跳过，保留 done 并替代旧 pending", () => 
   );
   assert.deepEqual(preview.keepTaskIds, ["done_1"]);
   assert.deepEqual(preview.supersedeTaskIds, ["pending_1"]);
+  assert.deepEqual(assertSupersessionCoverage(course(episodes), preview), []);
   assert.equal(
     preview.days.some((day) =>
       day.tasks.some((task) => task.episodeId === "ep_1"),
@@ -243,6 +246,41 @@ test("watchedCompletely 首集跳过，保留 done 并替代旧 pending", () => 
     preview.warnings.some((item) => item.code === "COVERAGE_MISMATCH"),
     false,
   );
+});
+
+test("整集补记只免除该集的替代映射，其他 pending 仍须完整覆盖", () => {
+  const episodes = [episode("ep_1", 1, 60), episode("ep_2", 2, 60)];
+  episodes[0].watchedCompletely = true;
+  for (const item of episodes) {
+    item.tasks = [
+      {
+        id: "pending_" + item.id,
+        episodeId: item.id,
+        startSec: 0,
+        endSec: 60,
+        status: "pending",
+      },
+    ];
+  }
+  const input = course(episodes);
+  const preview = planCourse({
+    today: TODAY,
+    course: input,
+    params: episodeParams(1),
+  });
+  const restored = JSON.parse(JSON.stringify(preview));
+  assert.deepEqual(assertSupersessionCoverage(input, restored), [
+    {
+      oldTaskId: "pending_ep_2",
+      newTaskId: preview.days[0].tasks[0].previewId,
+      reason: "REPLAN",
+    },
+  ]);
+
+  const mismatch = { code: "COVERAGE_MISMATCH" };
+  assert.throws(() => buildSupersessionMappings(restored), mismatch);
+  restored.days[0].tasks[0].originTaskId = null;
+  assert.throws(() => assertSupersessionCoverage(input, restored), mismatch);
 });
 
 test("coverageOk 对 watchedCompletely 无任务集直接视为覆盖", () => {

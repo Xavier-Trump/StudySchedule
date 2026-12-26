@@ -538,23 +538,7 @@ export default function HistoryCalendar({
     });
   }
 
-  async function refreshAfterWrite(): Promise<UiError | null> {
-    let failure: UiError | null = null;
-
-    try {
-      const replan =
-        course && backend.plans.replanWithActiveSettings(course.id);
-      if (replan) {
-        setCourseDetailVersion((current) => current + 1);
-      }
-    } catch (error) {
-      const replanError = toUiError(error);
-      failure = {
-        code: replanError.code,
-        message: `历史已更新，但自动重排今日任务失败：${replanError.message}。可回到学习计划手动重新排期。`,
-      };
-    }
-
+  async function refreshAfterWrite(): Promise<void> {
     try {
       const next = backend.history.get(
         monthStart,
@@ -564,28 +548,22 @@ export default function HistoryCalendar({
       setDateDrafts(buildDateDrafts(next));
     } catch (error) {
       const currentError = toUiError(error);
-      failure = {
+      setRange(null);
+      setLoadError({
         code: currentError.code,
         message: `历史已更新，但刷新当月记录失败：${currentError.message}`,
-      };
+      });
     }
 
     try {
       await onChanged();
     } catch (error) {
       const workspaceError = toUiError(error);
-      failure = failure
-        ? {
-            code: workspaceError.code,
-            message: `${failure.message}；刷新工作区失败：${workspaceError.code} ${workspaceError.message}`,
-          }
-        : {
-            code: workspaceError.code,
-            message: `历史已更新，但刷新工作区失败：${workspaceError.message}`,
-          };
+      setPageError({
+        code: workspaceError.code,
+        message: `历史已更新，但刷新工作区失败：${workspaceError.message}`,
+      });
     }
-
-    return failure;
   }
 
   async function saveEntryDate(entry: HistoryEntryDTO) {
@@ -595,6 +573,7 @@ export default function HistoryCalendar({
     setBusyKey(`save-date:${entry.id}`);
     setPageError(null);
     setNotice(null);
+    setAddNotice(null);
     clearEntryError(entry.id);
 
     try {
@@ -612,9 +591,8 @@ export default function HistoryCalendar({
         return;
       }
 
-      const syncFailure = await refreshAfterWrite();
+      await refreshAfterWrite();
       setNotice("观看日期已更新。");
-      if (syncFailure) setPageError(syncFailure);
     } finally {
       setBusyKey(null);
     }
@@ -644,7 +622,7 @@ export default function HistoryCalendar({
       "删除记录",
       `确定删除“第 ${entry.episodeIndex} 集 · ${
         entry.episodeTitle || "未命名"
-      }”这条观看记录吗？\n\n删除后记录会消失；若来自任务完成，关联任务会恢复为待完成，并自动重排该课程的今日及以后任务。`,
+      }”这条观看记录吗？\n\n若关联任务当前仍为已完成，则恢复待完成；否则只删除历史记录。已有计划需要重新排期。`,
       [
         { text: "取消", style: "cancel" },
         {
@@ -664,6 +642,7 @@ export default function HistoryCalendar({
     setBusyKey(`delete-record:${entry.id}`);
     setPageError(null);
     setNotice(null);
+    setAddNotice(null);
     clearEntryError(entry.id);
 
     try {
@@ -682,13 +661,12 @@ export default function HistoryCalendar({
         return;
       }
 
-      const syncFailure = await refreshAfterWrite();
+      await refreshAfterWrite();
       setNotice(
         taskRestored
-          ? "记录已删除，关联任务已恢复为待完成，今日及以后任务已自动更新。"
-          : "记录已删除，今日及以后任务已自动更新。",
+          ? "记录已删除，关联任务已恢复为待完成。如已有生效计划，请回到学习计划重新排期。"
+          : "记录已删除。如已有生效计划，请回到学习计划重新排期。",
       );
-      if (syncFailure) setPageError(syncFailure);
     } finally {
       setBusyKey(null);
     }
@@ -699,6 +677,7 @@ export default function HistoryCalendar({
     setAddError(null);
     setAddNotice(null);
     setPageError(null);
+    setNotice(null);
 
     if (!activeCourse) {
       setAddError({
@@ -746,8 +725,9 @@ export default function HistoryCalendar({
 
     setBusyKey("add-manual");
     try {
+      let record: HistoryEntryDTO;
       try {
-        backend.history.addManual(
+        record = backend.history.addManual(
           activeCourse.id,
           episode.id,
           watchedOn,
@@ -757,12 +737,11 @@ export default function HistoryCalendar({
         return;
       }
 
-      const syncFailure = await refreshAfterWrite();
+      await refreshAfterWrite();
       setAddOrdinalText("");
       setAddNotice(
-        `已补记《${activeCourse.title}》第 ${episode.ordinal} 集，今日及以后任务已自动更新。`,
+        `已记录《${activeCourse.title}》第 ${episode.ordinal} 集，观看日期为 ${record.watchedOn}。如已有生效计划，请回到学习计划重新排期以跳过已看集。`,
       );
-      if (syncFailure) setPageError(syncFailure);
     } finally {
       setBusyKey(null);
     }
@@ -1059,7 +1038,7 @@ export default function HistoryCalendar({
             <View style={styles.addDivider} />
             <Text style={styles.subheading}>补记已看</Text>
             <Text style={styles.helperText}>
-          整集补记会保存为观看记录，并自动重排该课程今日及以后的任务，已看集不再排入。
+              整集补记会保存为观看记录。重新预览并应用计划后，排期会跳过已补记的集。
             </Text>
 
             <Text style={styles.addFieldLabel}>课程</Text>

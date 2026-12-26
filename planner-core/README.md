@@ -16,6 +16,12 @@ import { planCourse, buildPlanState } from "../planner-core/src/index.ts";
 - `planState.ts`, `planner.ts`, `coverage.ts`, and `mapping.ts`
 - `materialize.ts`, `overload.ts`, `refresh.ts`, `visibility.ts`, and `backup.ts`
 
+Use `assertSupersessionCoverage(course, preview)` to validate and obtain
+replacement mappings. It checks the original course so pending tasks for a
+manually watched episode can retire without replacements. The lower-level
+`buildSupersessionMappings(preview)` requires a replacement for every supplied
+old task ID because the preview alone lacks that history.
+
 The package has no runtime dependencies and uses no Node built-ins, filesystem
 access, IO, or crypto. It relies only on ECMAScript language and built-in
 objects, so the same source can run in Node's type-stripping mode and in the

@@ -3,7 +3,7 @@
 本地优先的考研网课学习计划 Android App。把公开的哔哩哔哩课程视频、分 P
 视频或公开收藏夹整理成本地课程，按每天集数生成学习计划，并记录实际完成情况。
 
-当前版本：**0.2.1**（Android `versionCode` 11）
+当前版本：**0.2.2**（Android `versionCode` 12）
 
 > 本项目与哔哩哔哩官方无关联，不登录、不保存 Cookie、不下载视频，也不读取个人
 > 观看历史。公开页面接口并非哔哩哔哩面向第三方开发者的稳定契约；使用和分发前请
@@ -43,7 +43,7 @@ React Native UI → backend services → planner-core
 ```
 
 App 不依赖独立服务器。B 站适配层只请求公开元数据，响应 DTO 在进入业务层前完成校验
-和归一化；接口变化或风控失败时应回退到手动导入，而不是绕过限制。
+和归一化；接口变化或风控失败时应停止导入并保留既有本地数据，而不是绕过限制。
 
 ## 开发
 
@@ -82,12 +82,13 @@ npm --prefix planner test
 
 ## Android 构建
 
-仓库不附带 APK。可以本地生成 ARM64 测试包：
+仓库不附带 APK。在项目根目录可以本地生成 ARM64 测试包：
 
 ```powershell
 Set-Location app
 npx expo prebuild --platform android
-.\android\gradlew.bat :app:assembleRelease -PreactNativeArchitectures=arm64-v8a
+Set-Location android
+.\gradlew.bat :app:assembleRelease -PreactNativeArchitectures=arm64-v8a
 ```
 
 产物位于 `app/android/app/build/outputs/apk/release/app-release.apk`。本地默认构建
@@ -111,6 +112,7 @@ npx expo prebuild --platform android
 
 - App 当前只开放“每天集数”排期。分钟模式、截止日期模式在 `planner-core` 与参考实现
   中有规约和算法，但尚未完整接入 App。
+- 手动创建课程尚未交付，当前新增课程只能从公开视频、多 P 视频或公开收藏夹导入。
 - 播放进度续播、任务重开、备份导入/导出、课程搜索和批量刷新尚未交付。
 - 自动顺延仅覆盖可安全处理的 active `daily_episodes` 计划；无法处理的计划会保留原状
   并报告原因。

@@ -1,3 +1,4 @@
+import { DEFAULT_LONG_EPISODE_MINUTES } from "../../../planner-core/src/numeric.ts";
 import type { SqliteDriver } from "../db/driver.ts";
 import { fail } from "../errors.ts";
 
@@ -27,7 +28,7 @@ export const DEFAULT_SETTINGS: DefaultSettings = Object.freeze({
   defaultDailyEpisodes: 2,
   defaultRestWeekdays: Object.freeze([7]),
   globalDailyMinutesWarning: 480,
-  longEpisodeMinutes: 180,
+  longEpisodeMinutes: DEFAULT_LONG_EPISODE_MINUTES,
   reminderTime: "20:00",
 });
 

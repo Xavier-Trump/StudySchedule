@@ -333,7 +333,13 @@ function buildMinutePlan(
   });
 }
 
-function buildEpisodePlan(
+const buildEpisodePlan = buildEpisodePlanWithThreshold.bind(
+  null,
+  DEFAULT_LONG_EPISODE_MINUTES,
+);
+
+function buildEpisodePlanWithThreshold(
+  longEpisodeMinutes: number,
   remainders: EpisodeRemainder[],
   dailyEpisodes: number,
   startDate: string,
@@ -353,7 +359,7 @@ function buildEpisodePlan(
       0,
     );
     const minutes = plannedMinutesForSeconds(seconds, speed, noteFactor);
-    if (minutes >= DEFAULT_LONG_EPISODE_MINUTES) {
+    if (minutes >= longEpisodeMinutes) {
       warnings.push(
         warning("LONG_EPISODE", "单集剩余学习时长过长", {
           episodeId: remainder.episodeId,
@@ -560,6 +566,14 @@ function overdueReplanWarning(
 }
 
 export function planCourse(input: PlannerInput): PlanPreview {
+  return planCourseWithSettings(input, DEFAULT_LONG_EPISODE_MINUTES);
+}
+
+// The in-process backend supplies its saved warning threshold separately from plan parameters.
+export function planCourseWithSettings(
+  input: PlannerInput,
+  longEpisodeMinutes: number,
+): PlanPreview {
   if (!input || typeof input !== "object" || Array.isArray(input)) {
     fail("VALIDATION_FAILED", "规划输入必须是对象");
   }
@@ -635,7 +649,8 @@ export function planCourse(input: PlannerInput): PlanPreview {
       params.skipDates,
     );
   } else if (params.mode === "daily_episodes") {
-    days = buildEpisodePlan(
+    days = buildEpisodePlanWithThreshold(
+      longEpisodeMinutes,
       state.episodeRemainders,
       params.dailyEpisodes,
       effectiveStartDate,

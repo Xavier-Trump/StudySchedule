@@ -231,24 +231,27 @@ export function assertSupersessionCoverage(
   assertPreviewMetadataMatchesState(preview, state);
   assertPreviewDaysPartitionState(state, preview.days);
 
-  const mappings = buildSupersessionMappings(preview);
-  const superseded = new Set(preview.supersedeTaskIds);
+  // Only the rebuilt state can confirm which pending tasks were superseded
+  // by a whole-episode record. Blocked tasks never enter this set.
+  const requiresMapping = new Set(state.supersedeTaskIds);
+  for (const episode of course.episodes) {
+    if (episode.watchedCompletely !== true) continue;
+    for (const task of episode.tasks ?? []) {
+      if (task.status === "pending") requiresMapping.delete(task.id);
+    }
+  }
 
-  for (const oldTaskId of superseded) {
-    const expectedCount =
-      state.segments.filter((segment) => segment.originTaskId === oldTaskId)
-        .length +
-      state.splitDoneTasks.filter((split) => split.oldTaskId === oldTaskId)
-        .length;
-    const actualCount =
-      preview.days.flatMap((day) =>
-        day.tasks.filter((task) => task.originTaskId === oldTaskId),
-      ).length +
-      preview.splitDoneTasks.filter((split) => split.oldTaskId === oldTaskId)
-        .length;
-    if (expectedCount === 0 || actualCount === 0) {
+  const expectedOrigins = new Set(
+    state.segments.map((segment) => segment.originTaskId),
+  );
+  for (const split of state.splitDoneTasks) expectedOrigins.add(split.oldTaskId);
+  for (const oldTaskId of requiresMapping) {
+    if (!expectedOrigins.has(oldTaskId)) {
       fail("COVERAGE_MISMATCH", "旧任务没有对应的新任务来源", { oldTaskId });
     }
   }
-  return mappings;
+  return buildSupersessionMappings({
+    ...preview,
+    supersedeTaskIds: [...requiresMapping],
+  });
 }

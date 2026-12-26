@@ -66,7 +66,7 @@ function tableRows(
     .all<Record<string, unknown>>();
 }
 
-test("manual 补记后按生效设置自动重排，今日任务跳过已看集", () => {
+test("manual 补记仅标记计划过期，显式重排后今日任务才跳过已看集", () => {
   const driver = createTestDb();
   seedCourse(driver, [600, 600, 600]);
   const backend = createBackend(driver, { now: () => new Date(NOW) });
@@ -80,7 +80,13 @@ test("manual 补记后按生效设置自动重排，今日任务跳过已看集"
       ["ep1"],
     );
 
+    const originalTasks = tableRows(driver, "tasks");
     backend.history.addManual(COURSE_ID, "ep1", DATE);
+    const staleCourse = backend.courses.get(COURSE_ID);
+    assert.equal(staleCourse?.activePlan?.id, applied.planId);
+    assert.equal(staleCourse?.planStale, true);
+    assert.deepEqual(tableRows(driver, "tasks"), originalTasks);
+
     const replanned = backend.plans.replanWithActiveSettings(COURSE_ID);
     assert.ok(replanned);
     assert.notEqual(replanned.planId, applied.planId);
@@ -127,6 +133,32 @@ test("daily_episodes 默认值来自 settings，并生成整集计划", () => {
     assert.equal(preview.days[0].tasks[0].endSec, 600);
     assert.equal(preview.days[0].tasks[0].plannedMinutes, 10);
     assert.match(preview.changeId, /^chg_/);
+  } finally {
+    driver.close();
+  }
+});
+
+test("首次预览和重排均按最新 longEpisodeMinutes 提醒，阈值不改变排期", () => {
+  const driver = createTestDb();
+  seedCourse(driver, [90 * 60, 180 * 60]);
+  const backend = createBackend(driver, { now: () => new Date(NOW) });
+
+  try {
+    backend.settings.update({ longEpisodeMinutes: 90 });
+    const first = backend.plans.preview(COURSE_ID);
+    const longEpisodes = first.warnings.filter(
+      (warning) => warning.code === "LONG_EPISODE",
+    );
+    assert.equal(longEpisodes.length, 2);
+    backend.plans.apply(first.changeId);
+
+    backend.settings.update({ longEpisodeMinutes: 240 });
+    const replan = backend.plans.preview(COURSE_ID);
+    assert.equal(
+      replan.warnings.some((warning) => warning.code === "LONG_EPISODE"),
+      false,
+    );
+    assert.deepEqual(replan.days, first.days);
   } finally {
     driver.close();
   }
@@ -940,6 +972,45 @@ test("重排从今天开始，传入其他 startDate 仅产生 START_DATE_IGNORE
       .prepare("SELECT start_date FROM plans WHERE id = ?")
       .get<{ start_date: string }>(applied.planId);
     assert.equal(plan?.start_date, DATE);
+  } finally {
+    driver.close();
+  }
+});
+
+test("重排只对时长缩短并裁剪的任务记录 DURATION_CLIPPED", () => {
+  const driver = createTestDb();
+  seedCourse(driver, [5400, 600]);
+  const backend = createBackend(driver, { now: () => new Date(NOW) });
+
+  try {
+    backend.plans.apply(backend.plans.preview(COURSE_ID).changeId);
+    driver
+      .prepare("UPDATE episodes SET duration_sec = 3000 WHERE id = 'ep1'")
+      .run();
+
+    const preview = backend.plans.preview(COURSE_ID);
+    assert.ok(
+      preview.warnings.some(
+        (warning) => warning.code === "TASK_CLIPPED_TO_DURATION",
+      ),
+    );
+    const applied = backend.plans.apply(preview.changeId);
+    const mappings = driver
+      .prepare(
+        `SELECT t.episode_id, t.end_sec, s.reason
+         FROM task_supersessions s JOIN tasks t ON t.id = s.new_task_id
+         WHERE t.plan_id = ? ORDER BY t.episode_id`,
+      )
+      .all<{ episode_id: string; end_sec: number; reason: string }>(
+        applied.planId,
+      );
+    assert.deepEqual(
+      mappings.map((row) => [row.episode_id, row.end_sec, row.reason]),
+      [
+        ["ep1", 3000, "DURATION_CLIPPED"],
+        ["ep2", 600, "reschedule"],
+      ],
+    );
   } finally {
     driver.close();
   }

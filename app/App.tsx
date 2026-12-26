@@ -431,7 +431,13 @@ export default function App() {
   }
 
   async function handleWorkspaceChanged(): Promise<void> {
-    await refreshWorkspace();
+    const next = await refreshWorkspace();
+    if (
+      screen === "calendar" &&
+      workspace?.course?.version !== next.course?.version
+    ) {
+      planEditor.invalidateUnappliedPreview();
+    }
     bumpWorkbenchRefresh();
   }
 
