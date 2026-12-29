@@ -27,6 +27,7 @@ interface HistoryCalendarProps {
   backend: BackendServices;
   course: CourseDetailDTO | null;
   today: string;
+  initialDate?: string;
   onChanged: () => Promise<void>;
 }
 
@@ -320,10 +321,11 @@ export default function HistoryCalendar({
   backend,
   course,
   today,
+  initialDate = today,
   onChanged,
 }: HistoryCalendarProps) {
-  const [monthStart, setMonthStart] = useState(() => monthStartFor(today));
-  const [selectedDate, setSelectedDate] = useState(today);
+  const [monthStart, setMonthStart] = useState(() => monthStartFor(initialDate));
+  const [selectedDate, setSelectedDate] = useState(initialDate);
   const [range, setRange] = useState<HistoryRangeDTO | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<UiError | null>(null);
@@ -334,7 +336,7 @@ export default function HistoryCalendar({
   const [reloadKey, setReloadKey] = useState(0);
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [addOrdinalText, setAddOrdinalText] = useState("");
-  const [addDateText, setAddDateText] = useState(today);
+  const [addDateText, setAddDateText] = useState(initialDate);
   const [addError, setAddError] = useState<UiError | null>(null);
   const [addNotice, setAddNotice] = useState<string | null>(null);
   const [courseOptions, setCourseOptions] = useState<CourseSummaryDTO[]>([]);

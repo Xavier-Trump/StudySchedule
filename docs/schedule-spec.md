@@ -4,6 +4,10 @@
 
 本文件是 v1 后端的规范性文档，优先级高于架构概览。产品边界以 `product-decisions.md` v1.6 为准；`backend-architecture.md` v0.11 描述结构，`api-contract.md` Draft v0.22 描述接口。若排期表述与已确认产品决策冲突，以 `product-decisions.md` 为准并回改本文件。
 
+## v0.4.0 实施约定
+
+完成率与连续天数按 §13.2 计算。预测使用 PRD C5 的上海学习日、近七天速度和今日剩余额度，截止日优先，否则比较当前计划结束日。
+
 ## v0.3.0 实施约定
 
 批量已看可以有真实日期或无日期。后者在 episode_baselines 中按 episode_id 和 duration_sec 匹配，仅向规划输入提供 watchedCompletely，沿用 D7 的不可排优先规则。撤回和应用都需用户确认，不自动改写计划。

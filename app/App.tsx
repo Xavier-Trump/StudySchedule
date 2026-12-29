@@ -5,6 +5,7 @@ import { StatusBar } from "expo-status-bar";
 import {
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
 } from "react";
@@ -279,6 +280,8 @@ export default function App() {
     "study" | "courses" | "calendar" | "stats"
   >("study");
 
+  const [historyDate, setHistoryDate] = useState<string>();
+  const jumpToEditor = useRef<string | null>(null);
   const [baselineCourse, setBaselineCourse] = useState<string | null>(null);
   const [sourceUrl, setSourceUrl] = useState("");
   const [sourcePreview, setSourcePreview] =
@@ -378,6 +381,15 @@ export default function App() {
     ? (activePlanParams?.mode ?? "daily_episodes")
     : null;
   const isBusy = busyKey !== null;
+  const forecast = useMemo(() => {
+    if (screen !== "study" || !workspace?.course?.activePlan) return null;
+    try {
+      return workspace.session.backend.analytics?.forecast(workspace.course.id);
+    } catch {
+      // Analytics must not block access to today's tasks.
+      return null;
+    }
+  }, [screen, workspace]);
   const courseTasks = workspace?.course
     ? workspace.day.tasks.filter(
         (task) => task.courseId === workspace.course?.id,
@@ -674,9 +686,23 @@ export default function App() {
             />
           </View>
         ) : screen === "stats" ? (
-          <StatsScreen backend={boot.workspace.session.backend} />
+          <>
+            {todayError ? <ErrorNotice error={todayError} /> : null}
+            <StatsScreen
+              backend={boot.workspace.session.backend}
+              onOpenDate={(date) => {
+                setHistoryDate(date);
+                setScreen("calendar");
+              }}
+              onAdjust={(courseId) => {
+                jumpToEditor.current = courseId;
+                void selectCourse(courseId);
+              }}
+            />
+          </>
         ) : screen === "calendar" ? (
           <HistoryCalendar
+            initialDate={historyDate}
             backend={boot.workspace.session.backend}
             course={boot.workspace.course}
             onChanged={handleWorkspaceChanged}
@@ -983,6 +1009,12 @@ export default function App() {
                     </Text>
                   ) : null}
 
+                  {forecast?.estimatedEndDate ? (
+                    <Text style={forecast.comparison?.shouldWarn ? styles.warningText : styles.footnote}
+                      testID="course-forecast">
+                      近 7 天速度预计 {forecast.estimatedEndDate} 完成 · {forecast.comparison?.label}
+                    </Text>
+                  ) : null}
                   {workspace.course.planStale ? (
                     <Text style={styles.warningText}>
                       课程已变化，建议重新排期。
@@ -1029,7 +1061,13 @@ export default function App() {
               </View>
             ) : null}
             {workspace?.course ? (
-              <View style={styles.card}>
+              <View style={styles.card}
+                onLayout={({ nativeEvent }) => {
+                  if (jumpToEditor.current !== selectedId) return;
+                  jumpToEditor.current = null;
+                  const y = nativeEvent.layout.y;
+                  requestAnimationFrame(() => scrollRef.current?.scrollTo({ y, animated: true }));
+                }}>
                 <Text style={styles.cardTitle}>学习计划</Text>
                 {activePlan ? (
                   <View
@@ -1775,7 +1813,10 @@ export default function App() {
           <Pressable
             accessibilityRole="tab"
             accessibilityState={{ selected: screen === "calendar" }}
-            onPress={() => setScreen("calendar")}
+            onPress={() => {
+              setHistoryDate(undefined);
+              setScreen("calendar");
+            }}
             style={({ pressed }) => [
               styles.bottomNavItem,
               screen === "calendar" && styles.bottomNavItemActive,

@@ -1,7 +1,12 @@
 # 考研学习规划 Android App
 
-版本 0.3.0（versionCode 14）。当前交付是 Expo SDK 58 + React Native 0.88 + TypeScript，
+版本 0.4.0（versionCode 15）。当前交付是 Expo SDK 58 + React Native 0.88 + TypeScript，
 后端与 UI 位于同一 JS 运行时，SQLite 使用 `expo-sqlite`。仅支持 Android。
+
+## v0.4.0 更新
+
+- “统计”新增最近 12 周热力图，点选日期可查看当天记录。支持 7 天或 30 天趋势、单课筛选、课程占比、完成率、连续完成天数和计划对照。
+- 单课按近 7 天学习速度估算完成日期，落后时可进入对应课程调整参数。样本不足、受阻或计划过期时说明原因。
 
 ## v0.3.0 更新
 

@@ -1,3 +1,4 @@
+import { createAnalyticsService } from "./services/analytics.ts";
 import { createBaselineService } from "./services/baselines.ts";
 import { createBackupService } from "./services/backup.ts";
 import { createPreferencesService } from "./services/preferences.ts";
@@ -204,6 +205,7 @@ export interface BackendOptions {
 }
 
 export interface BackendServices {
+  analytics: ReturnType<typeof createAnalyticsService>;
   backup: ReturnType<typeof createBackupService>;
   baselines: ReturnType<typeof createBaselineService>;
   preferences: ReturnType<typeof createPreferencesService>;
@@ -378,6 +380,7 @@ export function createBackend(
     baselines = createBaselineService(driver, now);
   });
   return {
+    analytics: createAnalyticsService(driver, now),
     backup,
     get baselines() { return baselines; },
     preferences: createPreferencesService(driver),

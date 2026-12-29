@@ -12,6 +12,7 @@ import type {
   BackendServices,
   StatsSummaryDTO,
 } from "../../backend/src/index.ts";
+import AnalyticsPanel from "./AnalyticsPanel.tsx";
 import {
   toUiError,
   type UiError,
@@ -19,6 +20,8 @@ import {
 
 interface StatsScreenProps {
   backend: BackendServices;
+  onOpenDate?: (date: string) => void;
+  onAdjust?: (courseId: string) => void;
 }
 
 const MONO_FONT = Platform.select({
@@ -108,6 +111,8 @@ function MetricCard({
 
 export default function StatsScreen({
   backend,
+  onOpenDate,
+  onAdjust,
 }: StatsScreenProps) {
   const [summary, setSummary] = useState<StatsSummaryDTO | null>(null);
   const [loading, setLoading] = useState(true);
@@ -202,6 +207,13 @@ export default function StatsScreen({
           />
         </View>
       </View>
+
+      <AnalyticsPanel
+        backend={backend}
+        refreshToken={reloadKey}
+        onOpenDate={onOpenDate}
+        onAdjust={onAdjust}
+      />
 
       <View style={styles.card}>
         <View style={styles.courseHeading}>

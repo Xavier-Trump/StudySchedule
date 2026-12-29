@@ -6,6 +6,10 @@
 
 产品边界以 `product-decisions.md` v1.6 为准，排期语义以 `schedule-spec.md` v0.13 为准；本文件只定义边界。v1 客户端为 Expo（React Native）+ TypeScript，仅 Android；SQLite 使用 expo-sqlite，排期由共享 `planner-core` 实现；前端直接调用 TypeScript 后端服务，不通过本地 HTTP。iOS 不在本契约的交付范围。
 
+## v0.4.0 实施约定
+
+同进程 analytics.get(courseId 或 null, 7 或 30) 返回热力图、趋势、完成率、计划对照和单课预测。analytics.forecast(courseId) 供课程卡使用。仍可独立调用 stats.get() 查看原有统计汇总。
+
 ## v0.3.0 实施约定
 
 同进程 plans.preview 支持三模式，plans.apply(changeId, acceptOverdue?) 要求显式接受不可行的截止日。baselines 提供 preview、apply、list、cancel、withdraw。backup 提供 exportJson、counts、preview、apply、lastExport、markExport。JSON schemaVersion 3 包含 episodeBaselines，表内字段沿用 SQLite 列名。
@@ -1487,7 +1491,7 @@ v1 使用同进程 `backend.stats.get()`；功能入口为 `getStats(driver, tod
 - 不混入任务 `planned_minutes`、`positionSec` 或 B 站个人观看历史；不提供“精确专注时长”。
 - 排序为 `totalDurationSec` 降序、课程 `updated_at` 降序、课程 ID 升序。
 
-#### 4.10.2 目标完成度统计（未实现）
+#### 4.10.2 目标 HTTP 完成度统计（同进程调用见 v0.4.0）
 
 `GET /stats/summary?from=2026-11-01&to=2026-11-30`
 
