@@ -82,3 +82,20 @@ test("settings 非法补丁不会部分写入", () => {
   assert.equal(getSettings(driver).globalDailyMinutesWarning, 480);
   driver.close();
 });
+
+
+test("本地外观和提醒持久化，非法时间不会覆盖设置", async () => {
+  const { createPreferencesService } = await import("../src/services/preferences.ts");
+  const driver = createTestDb();
+  try {
+    const first = createPreferencesService(driver);
+    assert.equal(first.theme(), "system");
+    assert.equal(first.reminder().enabled, false);
+    first.setTheme("dark");
+    first.setReminder(true, "08:15");
+    assert.throws(() => first.setReminder(true, "26:88"), {code: "VALIDATION_FAILED"});
+    const next = createPreferencesService(driver);
+    assert.equal(next.theme(), "dark");
+    assert.deepEqual(next.reminder(), { enabled: true, time: "08:15" });
+  } finally { driver.close(); }
+});

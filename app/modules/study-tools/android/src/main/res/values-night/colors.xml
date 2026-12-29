@@ -1,0 +1,7 @@
+<resources>
+  <color name="study_widget_ink">#F0F6F2</color>
+  <color name="study_widget_muted">#BCCFC6</color>
+  <color name="study_widget_primary">#99E7D1</color>
+  <color name="study_widget_surface">#1A2622</color>
+  <color name="study_widget_border">#51675E</color>
+</resources>

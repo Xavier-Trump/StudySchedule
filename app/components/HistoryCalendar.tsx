@@ -1,3 +1,4 @@
+import { makeStyles } from "../theme.tsx";
 import { useEffect, useMemo, useState } from "react";
 import {
   ActivityIndicator,
@@ -262,6 +263,7 @@ function CalendarButton({
   tone?: ButtonTone;
   onPress: () => void;
 }) {
+  const styles = useStyles();
   const blocked = disabled || loading;
   const spinnerColor =
     tone === "primary"
@@ -305,6 +307,7 @@ function CalendarButton({
 }
 
 function InlineError({ error }: { error: UiError }) {
+  const styles = useStyles();
   return (
     <View style={styles.errorBox}>
       <Text selectable style={styles.errorCode}>
@@ -324,6 +327,7 @@ export default function HistoryCalendar({
   initialDate = today,
   onChanged,
 }: HistoryCalendarProps) {
+  const styles = useStyles();
   const [monthStart, setMonthStart] = useState(() => monthStartFor(initialDate));
   const [selectedDate, setSelectedDate] = useState(initialDate);
   const [range, setRange] = useState<HistoryRangeDTO | null>(null);
@@ -1428,7 +1432,7 @@ export default function HistoryCalendar({
   );
 }
 
-const styles = StyleSheet.create({
+const useStyles = makeStyles({
   root: {
     gap: 14,
     width: "100%",

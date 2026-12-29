@@ -1,9 +1,9 @@
+import { makeStyles } from "../theme.tsx";
 import { useEffect, useRef, useState } from "react";
 import {
   ActivityIndicator,
   Platform,
   Pressable,
-  StyleSheet,
   Text,
   TextInput,
   View,
@@ -139,6 +139,7 @@ export default function CourseLibrary({
   onSelect,
   onChanged,
 }: CourseLibraryProps) {
+  const styles = useStyles();
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<LibraryFilter>("all");
   const [sorting, setSorting] = useState(false);
@@ -1072,7 +1073,7 @@ const monoFont = Platform.select({
   default: "Courier",
 });
 
-const styles = StyleSheet.create({
+const useStyles = makeStyles({
   card: {
     backgroundColor: "#FFFDF8",
     borderColor: "#DCD6C8",

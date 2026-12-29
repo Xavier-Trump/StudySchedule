@@ -19,6 +19,24 @@ export function assertPreviewDaysPartitionState(
 
   const previewIds = new Set<string>();
   const buckets = state.segments.map(() => [] as PreviewTask[]);
+  const segmentsByEpisodeAndOrigin = new Map<
+    string,
+    Map<string | null, number[]>
+  >();
+  for (let index = 0; index < state.segments.length; index += 1) {
+    const segment = state.segments[index];
+    let byOrigin = segmentsByEpisodeAndOrigin.get(segment.episodeId);
+    if (!byOrigin) {
+      byOrigin = new Map<string | null, number[]>();
+      segmentsByEpisodeAndOrigin.set(segment.episodeId, byOrigin);
+    }
+    const indexes = byOrigin.get(segment.originTaskId);
+    if (indexes) {
+      indexes.push(index);
+    } else {
+      byOrigin.set(segment.originTaskId, [index]);
+    }
+  }
 
   for (const day of days) {
     if (!day || !Array.isArray(day.tasks)) {
@@ -53,11 +71,13 @@ export function assertPreviewDaysPartitionState(
       }
 
       let matchIndex = -1;
-      for (let index = 0; index < state.segments.length; index += 1) {
+      const candidateIndexes =
+        segmentsByEpisodeAndOrigin
+          .get(task.episodeId)
+          ?.get(task.originTaskId) ?? [];
+      for (const index of candidateIndexes) {
         const segment = state.segments[index];
         if (
-          segment.episodeId === task.episodeId &&
-          segment.originTaskId === task.originTaskId &&
           task.startSec >= segment.startSec &&
           task.endSec <= segment.endSec
         ) {

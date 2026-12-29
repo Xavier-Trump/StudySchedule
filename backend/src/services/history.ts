@@ -581,7 +581,7 @@ export function createHistoryService(
            WHERE w.course_id = ?
              AND w.episode_id = ?
              AND w.start_sec = 0
-             AND w.end_sec >= ?
+             AND w.end_sec = ?
            ORDER BY w.created_at, w.id
            LIMIT 1`,
         )

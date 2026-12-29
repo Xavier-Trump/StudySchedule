@@ -4,6 +4,10 @@
 
 取代 v0.1（口头方案）。本版按架构评审意见与 2026-11-25 至 12-02 已确认的产品决策修订。产品边界以 `product-decisions.md` v1.6 为准，排期细节以 `schedule-spec.md` v0.13 为准，接口细节以 `api-contract.md` Draft v0.22 为准；数据获取与本地数据边界见 `compliance.md` v0.6，前端按钮与接口映射见 `frontend-handoff.md` v0.12。
 
+## v0.5.0 实施约定
+
+Expo 本地模块 study-tools 集成 Android 文档选择、提醒、小组件和分享。Native 仅查询可见任务的每日计数，查询失败回退到带日期的匿名快照，过期快照不触发提醒。覆盖校验按课程内单集和旧任务建立内存索引；截止日期仍按递增预算逐项验证。
+
 ## v0.3.0 实施约定
 
 本地 SQLite schema v3 增加 episode_baselines，保留旧库数据。恢复在独立的内存 SQLite 库按现役 DDL 校验，确认时核验本机快照指纹，再由单个同步事务原子替换业务数据，保留迁移表。失败由 SQLite 事务日志回滚。恢复成功后重建所有预览服务。

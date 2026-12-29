@@ -51,6 +51,39 @@ function snapshot(db: SqliteDriver): Payload {
   return data;
 }
 
+// D7 can retire pending work without creating a successor. Preserve that fact
+// even after the original baseline has been withdrawn.
+function retiredTaskIds(data: Payload): string[] {
+  const mapped = new Set(data.taskSupersessions.map((row) => row.old_task_id));
+  return data.tasks
+    .filter((task) => task.status === "superseded" && !mapped.has(task.id))
+    .map((task) => String(task.id))
+    .sort();
+}
+
+function checkRetirements(data: Payload, retired: unknown) {
+  const unmapped = retiredTaskIds(data);
+  if (retired !== undefined) {
+    if (JSON.stringify(retired) !== JSON.stringify(unmapped)) invalid();
+    return;
+  }
+  // Legacy JSON has no retirement list. A baseline or a later gap plan
+  // can explain a missing successor, but a partial mapping cannot.
+  const covered = new Set(data.episodeBaselines.map((row) => row.episode_id));
+  for (const row of data.watchRecords) {
+    if (row.source === "manual") covered.add(row.episode_id);
+  }
+  const byId = new Map(data.tasks.map((task) => [task.id, task]));
+  for (const id of unmapped) {
+    const task = byId.get(id);
+    if (!task || covered.has(task.episode_id)) continue;
+    const directReplacement = data.tasks.some((next) =>
+      next.episode_id === task.episode_id && Number(next.plan_version) === Number(task.plan_version) + 1,
+    );
+    if (directReplacement) invalid();
+  }
+}
+
 function validateRow(row: SqliteRow, columns: {name: string; type: string}[]) {
   if (!row || typeof row !== "object" || Object.keys(row).length !== columns.length) invalid();
   for (const { name, type } of columns) {
@@ -96,6 +129,9 @@ function stage(db: SqliteDriver, payload: Payload) {
   }
   const checks = [
     "PRAGMA restore.foreign_key_check",
+    `SELECT 1 FROM restore.tasks t WHERE t.status='done' AND NOT EXISTS (
+       SELECT 1 FROM restore.watch_records w WHERE w.task_id=t.id AND w.source='task'
+     ) LIMIT 1`,
     "SELECT 1 FROM restore.tasks t JOIN restore.episodes e ON e.id=t.episode_id JOIN restore.plans p ON p.id=t.plan_id WHERE t.course_id<>e.course_id OR p.course_id<>t.course_id OR p.version<>t.plan_version LIMIT 1",
     "SELECT 1 FROM restore.watch_records w JOIN restore.episodes e ON e.id=w.episode_id LEFT JOIN restore.tasks t ON t.id=w.task_id WHERE e.course_id<>w.course_id OR (w.source='manual' AND (w.task_id IS NOT NULL OR w.start_sec<>0)) OR (w.source='task' AND (t.id IS NULL OR t.episode_id<>w.episode_id OR w.start_sec<>t.start_sec OR w.end_sec<>t.end_sec)) LIMIT 1",
     "SELECT 1 FROM restore.task_supersessions s JOIN restore.tasks a ON a.id=s.old_task_id JOIN restore.tasks b ON b.id=s.new_task_id WHERE a.episode_id<>b.episode_id OR a.status<>'superseded' OR a.plan_version>=b.plan_version LIMIT 1",
@@ -126,7 +162,11 @@ export function createBackupService(
   let sequence = 0;
   function exportJson() {
     const payload = db.transaction(() => snapshot(db));
-    const body = { schemaVersion: BACKUP_SCHEMA_VERSION, exportedAt: now().toISOString(), payload };
+    const body = {
+      schemaVersion: BACKUP_SCHEMA_VERSION,
+      exportedAt: now().toISOString(),
+      payload: { ...payload, retiredTaskIds: retiredTaskIds(payload) },
+    };
     return JSON.stringify({ ...body, checksum: "sha256:" + sha256(canonical(body)) });
   }
   function preview(text: string) {
@@ -137,7 +177,10 @@ export function createBackupService(
       if (![2, BACKUP_SCHEMA_VERSION].includes(schemaVersion) || typeof exportedAt !== "string" || !Number.isFinite(Date.parse(exportedAt))) invalid();
       if (checksum !== "sha256:" + sha256(canonical({ schemaVersion, exportedAt, payload }))) invalid();
       if (schemaVersion === 2) payload.episodeBaselines = [];
+      const retired = payload.retiredTaskIds;
+      delete payload.retiredTaskIds;
       if (Object.keys(payload).length !== sections.length) invalid();
+      checkRetirements(payload, retired);
       withStagedData(db, payload);
       const time = now().getTime();
       const changeId = "restore_" + time + "_" + ++sequence;

@@ -1,9 +1,9 @@
+import { makeStyles } from "../theme.tsx";
 import { useEffect, useRef, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
   Pressable,
-  StyleSheet,
   Text,
   TextInput,
   View,
@@ -121,6 +121,7 @@ function ActionButton({
   tone?: "neutral" | "primary" | "danger";
   onPress: () => void;
 }) {
+  const styles = useStyles();
   const blocked = disabled || loading;
   return (
     <Pressable
@@ -167,6 +168,7 @@ export default function BaselineEditor({
   course,
   onChanged,
 }: BaselineEditorProps) {
+  const styles = useStyles();
   const api = baselineService(backend);
   const [mode, setMode] = useState<BaselineMode>("dated");
   const [rangeText, setRangeText] = useState("");
@@ -703,7 +705,7 @@ export default function BaselineEditor({
   );
 }
 
-const styles = StyleSheet.create({
+const useStyles = makeStyles({
   root: {
     borderTopColor: "#E7E0D2",
     borderTopWidth: 1,

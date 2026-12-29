@@ -384,6 +384,57 @@ test("manual 整集补记、幂等返回最早记录并 bump 课程版本与 pla
   }
 });
 
+test("manual 补记按当前时长精确判重：缩短后旧长记录不阻止新记录且旧历史保留", () => {
+  const driver = createTestDb();
+  try {
+    seedCourseWithEpisodes(driver, [600]);
+    const backend = createBackend(driver, { now: () => new Date(NOW) });
+    const first = backend.history.addManual(
+      COURSE_ID,
+      "ep1",
+      "2026-11-20",
+    );
+    assert.equal(first.endSec, 600);
+    assert.equal(backend.baselines.list(COURSE_ID).baselineCount, 1);
+
+    driver
+      .prepare("UPDATE episodes SET duration_sec = 300 WHERE id = ?")
+      .run("ep1");
+    driver
+      .prepare("UPDATE courses SET version = version + 1 WHERE id = ?")
+      .run(COURSE_ID);
+    assert.equal(backend.baselines.list(COURSE_ID).baselineCount, 0);
+    assert.equal(backend.stats.get().totalDurationSec, 300);
+
+    const second = backend.history.addManual(
+      COURSE_ID,
+      "ep1",
+      "2026-11-20",
+    );
+    assert.notEqual(second.id, first.id);
+    assert.equal(second.startSec, 0);
+    assert.equal(second.endSec, 300);
+    assert.equal(second.durationSec, 300);
+    assert.equal(watchCount(driver), 2);
+    assert.equal(backend.baselines.list(COURSE_ID).baselineCount, 1);
+    assert.equal(backend.stats.get().totalDurationSec, 300);
+
+    const entries = backend.history.get("2026-11-20", "2026-11-20").days[0]
+      .entries;
+    assert.equal(entries.length, 2);
+    assert.equal(entries.find((entry) => entry.id === first.id)?.endSec, 600);
+    const repeated = backend.history.addManual(
+      COURSE_ID,
+      "ep1",
+      "2026-11-20",
+    );
+    assert.deepEqual(repeated, second);
+    assert.equal(watchCount(driver), 2);
+  } finally {
+    driver.close();
+  }
+});
+
 test("manual 补记后 preview 跳过该集，apply 替代旧 pending 且无需新映射", () => {
   const driver = createTestDb();
   try {

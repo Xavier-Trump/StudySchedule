@@ -9,7 +9,13 @@ export const COURSE_PREFERENCE_KEYS = Object.freeze({
   lastCourseId: `${COURSE_PREFERENCES_PREFIX}last_course_id`,
 });
 
+export type ThemeMode = "system" | "light" | "dark";
+
 export interface CoursePreferencesService {
+  theme(): ThemeMode;
+  setTheme(value: ThemeMode): void;
+  reminder(): { enabled: boolean; time: string };
+  setReminder(enabled: boolean, time: string): void;
   setAlias(courseId: string, alias: string | null): void;
   setOrder(ids: string[]): void;
   select(courseId: string): void;
@@ -357,6 +363,29 @@ export function createPreferencesService(
 ): CoursePreferencesService {
   ensureCourseOrder(driver);
   return {
+    theme() {
+      const saved = decodeSetting(readSetting(driver, "appearance.theme"));
+      return saved === "light" || saved === "dark" ? saved : "system";
+    },
+    setTheme(value) {
+      if (!["light", "dark", "system"].includes(value)) fail("VALIDATION_FAILED", "外观设置无效");
+      writeSetting(driver, "appearance.theme", value);
+    },
+    reminder() {
+      const enabled = decodeSetting(readSetting(driver, "reminder.enabled")) === true;
+      const saved = decodeSetting(readSetting(driver, "reminderTime"));
+      const validTime = typeof saved === "string" && /^([01][0-9]|2[0-3]):[0-5][0-9]$/.test(saved);
+      return {enabled: enabled && validTime, time: validTime ? saved : "20:00"};
+    },
+    setReminder(enabled, time) {
+      if (typeof enabled !== "boolean" || !/^([01][0-9]|2[0-3]):[0-5][0-9]$/.test(time)) {
+        fail("VALIDATION_FAILED", "提醒时间应为 HH:mm");
+      }
+      driver.transaction(() => {
+        writeSetting(driver, "reminderTime", time);
+        writeSetting(driver, "reminder.enabled", enabled);
+      });
+    },
     setAlias: (courseId, alias) => setAlias(driver, courseId, alias),
     setOrder: (ids) => driver.transaction(() => setOrder(driver, ids)),
     select: (courseId) => selectCourse(driver, courseId),

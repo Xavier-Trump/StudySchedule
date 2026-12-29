@@ -6,6 +6,10 @@
 
 产品边界以 `product-decisions.md` v1.6 为准，排期语义以 `schedule-spec.md` v0.13 为准；本文件只定义边界。v1 客户端为 Expo（React Native）+ TypeScript，仅 Android；SQLite 使用 expo-sqlite，排期由共享 `planner-core` 实现；前端直接调用 TypeScript 后端服务，不通过本地 HTTP。iOS 不在本契约的交付范围。
 
+## v0.5.0 实施约定
+
+preferences.theme / setTheme、reminder / setReminder 保存本地偏好。备份载荷增加 retiredTaskIds，记录整集基线替代且无后继任务的旧任务。导入还检查完成记录、映射关系和历史区间。
+
 ## v0.4.0 实施约定
 
 同进程 analytics.get(courseId 或 null, 7 或 30) 返回热力图、趋势、完成率、计划对照和单课预测。analytics.forecast(courseId) 供课程卡使用。仍可独立调用 stats.get() 查看原有统计汇总。

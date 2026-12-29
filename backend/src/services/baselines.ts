@@ -286,7 +286,7 @@ function loadFullWatchRecords(
        JOIN episodes e ON e.id = w.episode_id
        WHERE w.course_id = ?
          AND w.start_sec = 0
-         AND w.end_sec >= e.duration_sec
+         AND w.end_sec = e.duration_sec
        ORDER BY w.created_at, w.id`,
     )
     .all<ExistingRecordRow>(courseId);
@@ -920,7 +920,7 @@ export function createBaselineService(
                  WHERE w.course_id = ?
                    AND w.episode_id = ?
                    AND w.start_sec = 0
-                   AND w.end_sec >= e.duration_sec
+                   AND w.end_sec = e.duration_sec
                  LIMIT 1`,
               )
               .get<{ id: string }>(

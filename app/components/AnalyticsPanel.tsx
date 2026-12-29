@@ -1,10 +1,10 @@
+import { makeStyles, useTheme } from "../theme.tsx";
 import { useEffect, useMemo, useState } from "react";
 import {
   ActivityIndicator,
   Platform,
   Pressable,
   ScrollView,
-  StyleSheet,
   Text,
   View,
 } from "react-native";
@@ -155,6 +155,7 @@ function MetricBox({
   detail?: string;
   testID?: string;
 }) {
+  const styles = useStyles();
   return (
     <View style={styles.metricBox}>
       <Text style={styles.metricLabel}>{label}</Text>
@@ -173,6 +174,10 @@ function HeatmapSection({
   heatmap: AnalyticsHeatmapDTO;
   onOpenDate?: (date: string) => void;
 }) {
+  const heatColors = useTheme().dark
+    ? ["#35443F", "#355F53", "#408775", "#6BB69D", "#A6E6CF"]
+    : HEAT_COLORS;
+  const styles = useStyles();
   const [selectedDate, setSelectedDate] = useState<string | null>(null);
   const weeks: AnalyticsHeatmapDayDTO[][] = [];
   for (let index = 0; index < heatmap.days.length; index += 7) {
@@ -248,7 +253,7 @@ function HeatmapSection({
                   }}
                   style={[
                     styles.heatmapCell,
-                    { backgroundColor: HEAT_COLORS[day.level] ?? HEAT_COLORS[0] },
+                    { backgroundColor: heatColors[day.level] ?? heatColors[0] },
                     day.isFuture && styles.heatmapCellFuture,
                     day.date === selectedDate && styles.heatmapCellSelected,
                   ]}
@@ -267,7 +272,7 @@ function HeatmapSection({
             <View
               style={[
                 styles.legendSwatch,
-                { backgroundColor: HEAT_COLORS[item.level] },
+                { backgroundColor: heatColors[item.level] },
               ]}
             />
             <Text style={styles.legendText}>{item.label}</Text>
@@ -306,6 +311,7 @@ function TrendSection({
   windowDays: AnalyticsWindowDays;
   windowSec: number;
 }) {
+  const styles = useStyles();
   const maxDaySec = Math.max(1, trend.maxDaySec);
   const lastIndex = trend.days.length - 1;
   return (
@@ -380,6 +386,7 @@ function ShareSection({
   windowDays: AnalyticsWindowDays;
   titleFor: (courseId: string, fallback: string) => string;
 }) {
+  const styles = useStyles();
   if (watch.isEmpty) {
     return (
       <View style={styles.section} testID="analytics-share">
@@ -459,6 +466,7 @@ function CompletionSection({
 }: {
   completion: AnalyticsCompletionDTO;
 }) {
+  const styles = useStyles();
   return (
     <View style={styles.section} testID="analytics-completion">
       <View style={styles.sectionHeading}>
@@ -526,6 +534,7 @@ function PlanComparisonSection({
 }: {
   plan: AnalyticsPlanComparisonDTO;
 }) {
+  const styles = useStyles();
   return (
     <View style={styles.section} testID="analytics-plan-comparison">
       <View style={styles.sectionHeading}>
@@ -589,6 +598,7 @@ function PredictionSection({
   onDismissWarning: () => void;
   onAdjust?: (courseId: string) => void;
 }) {
+  const styles = useStyles();
   if (prediction === null) {
     return (
       <View
@@ -773,6 +783,7 @@ export default function AnalyticsPanel({
   onOpenDate,
   onAdjust,
 }: AnalyticsPanelProps) {
+  const styles = useStyles();
   const analyticsApi = backend.analytics;
   const available =
     !!analyticsApi && typeof analyticsApi.get === "function";
@@ -1076,7 +1087,7 @@ export default function AnalyticsPanel({
   );
 }
 
-const styles = StyleSheet.create({
+const useStyles = makeStyles({
   root: {
     gap: 14,
   },

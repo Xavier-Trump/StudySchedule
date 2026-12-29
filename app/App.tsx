@@ -1,3 +1,7 @@
+import { makeStyles, ThemeProvider, ThemePicker, useTheme } from "./theme.tsx";
+import { configureReminder, updateToday } from "./modules/study-tools";
+import ReminderSettings from "./components/ReminderSettings.tsx";
+import SharedImport from "./components/SharedImport.tsx";
 import BaselineEditor from "./components/BaselineEditor.tsx";
 import DataManager from "./components/DataManager.tsx";
 import TodayOverview from "./components/TodayOverview.tsx";
@@ -12,12 +16,12 @@ import {
 import {
   ActivityIndicator,
   AppState,
+  Linking,
   Platform,
   Pressable,
   SafeAreaView,
   ScrollView,
   StatusBar as NativeStatusBar,
-  StyleSheet,
   Text,
   TextInput,
   View,
@@ -175,6 +179,7 @@ function ActionButton({
   tone?: "primary" | "secondary";
   onPress: () => void;
 }) {
+  const styles = useStyles();
   const blocked = disabled || loading;
   const spinnerColor = tone === "primary" ? "#FFFDF8" : "#164E46";
 
@@ -210,6 +215,7 @@ function ActionButton({
 }
 
 function ErrorNotice({ error }: { error: UiError }) {
+  const styles = useStyles();
   return (
     <View style={styles.errorBox}>
       <Text selectable style={styles.errorCode}>
@@ -236,6 +242,7 @@ function InfoRow({
   value: string;
   mono?: boolean;
 }) {
+  const styles = useStyles();
   return (
     <View style={styles.infoRow}>
       <Text style={styles.infoLabel}>{label}</Text>
@@ -250,6 +257,7 @@ function InfoRow({
 }
 
 function WarningList({ warnings }: { warnings: Warning[] }) {
+  const styles = useStyles();
   if (warnings.length === 0) {
     return <Text style={styles.okText}>无警告</Text>;
   }
@@ -274,6 +282,17 @@ function WarningList({ warnings }: { warnings: Warning[] }) {
 }
 
 export default function App() {
+  return <ThemeProvider><StudyApp /></ThemeProvider>;
+}
+
+function StudyApp() {
+  const styles = useStyles();
+  const { dark, setMode } = useTheme();
+  const [sharedFavorite, setSharedFavorite] = useState<{ url: string } | null>(null);
+  const [settingsRevision, setSettingsRevision] = useState(0);
+  const [deviceNotice, setDeviceNotice] = useState<string | null>(null);
+  const importScroll = useRef<"video" | "favorite" | null>(null);
+  const importPositions = useRef({ video: 0, favorite: 0 });
   const scrollRef = useRef<ScrollViewInstance | null>(null);
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [screen, setScreen] = useState<
@@ -361,6 +380,38 @@ export default function App() {
   const [preferenceFailure, setPreferenceFailure] = useState<string | null>(null);
   const selectedId = workspace?.course?.id;
   const preferences = workspace?.session.backend.preferences;
+  useEffect(() => {
+    if (!preferences) return;
+    setMode(preferences.theme());
+    const reminder = preferences.reminder();
+    try {
+      configureReminder(reminder.enabled, reminder.time);
+      setDeviceNotice(null);
+    } catch {
+      if (reminder.enabled) setDeviceNotice("提醒未能同步，请在课程页重新设置。");
+    }
+  }, [preferences, settingsRevision, setMode]);
+
+  useEffect(() => {
+    const day = workspace?.day;
+    if (!day) return;
+    const pending = day.tasks.filter((task) => task.status === "pending").length;
+    try {
+      updateToday(day.date, day.totals.doneCount, pending, day.totals.remainingMinutes);
+    } catch {
+      // Expo Go only supports the in-app view. The widget can also query SQLite.
+    }
+  }, [workspace?.day]);
+
+  useEffect(() => {
+    const subscription = Linking.addEventListener("url", ({ url }) => {
+      if (url !== "studyschedule://today") return;
+      setScreen("study");
+      scrollRef.current?.scrollTo({ y: 0, animated: false });
+    });
+    return () => subscription.remove();
+  }, []);
+
   function rememberCourse() {
     setPreferenceFailure(null);
     if (!selectedId || !preferences) return;
@@ -533,9 +584,28 @@ export default function App() {
     setImportNotice(null);
   }
 
-  async function previewSource() {
+  function focusImport(kind: "video" | "favorite", y: number) {
+    importPositions.current[kind] = y;
+    if (importScroll.current !== kind || screen !== "courses") return;
+    importScroll.current = null;
+    requestAnimationFrame(() => scrollRef.current?.scrollTo({ y, animated: true }));
+  }
+
+  function openShared(kind: "video" | "favorite", url: string) {
+    importScroll.current = kind;
+    if (screen === "courses") focusImport(kind, importPositions.current[kind]);
+    setScreen("courses");
+    if (kind === "video") {
+      changeSourceUrl(url);
+      void previewSource(url);
+    } else {
+      setSharedFavorite({ url });
+    }
+  }
+
+  async function previewSource(input = sourceUrl) {
     if (!workspace || isBusy) return;
-    const url = sourceUrl.trim();
+    const url = input.trim();
     if (!url) {
       setSourcePreviewError({
         code: "VALIDATION_FAILED",
@@ -621,7 +691,7 @@ export default function App() {
 
   return (
     <SafeAreaView style={styles.safeArea}>
-      <StatusBar style="dark" />
+      <StatusBar style={dark ? "light" : "dark"} />
       <ScrollView
         contentContainerStyle={styles.content}
         contentInsetAdjustmentBehavior="automatic"
@@ -727,6 +797,13 @@ export default function App() {
               onChanged={handleWorkspaceChanged}
             />
 
+            {preferences ? (
+              <>
+                <ThemePicker preferences={preferences} />
+                <ReminderSettings key={settingsRevision} backend={boot.workspace.session.backend} />
+                {deviceNotice ? <Text style={styles.warningText}>{deviceNotice}</Text> : null}
+              </>
+            ) : null}
             {boot.workspace.session.backend.backup ? (
               <DataManager
                 backend={boot.workspace.session.backend}
@@ -734,6 +811,7 @@ export default function App() {
                   todayTasks.dismissUndo();
                   resetPlanFlow();
                   changeSourceUrl("");
+                  setSettingsRevision((value) => value + 1);
                   const last = boot.workspace.session.backend.preferences.last();
                   const restored = await refreshWorkspace(last ?? "");
                   setDailyEpisodesText(String(restored.course?.activePlan?.dailyEpisodes ?? restored.settings.defaultDailyEpisodes));
@@ -747,7 +825,7 @@ export default function App() {
               onRestored={restoreCourseToLibrary}
             />
 
-            <View style={styles.card}>
+            <View style={styles.card} onLayout={(event) => focusImport("video", event.nativeEvent.layout.y)}>
               <Text style={styles.cardTitle}>添加新课程</Text>
               <Text style={styles.cardSubtitle}>
                 粘贴单个 B 站视频链接。全部解析和导入均由同进程后端完成。
@@ -838,11 +916,15 @@ export default function App() {
               </Text>
             </View>
 
-            <FavoriteImporter
-              backend={boot.workspace.session.backend}
-              courses={workspace?.courses ?? []}
-              onChanged={handleWorkspaceChanged}
-            />
+            <View onLayout={(event) => focusImport("favorite", event.nativeEvent.layout.y)}>
+              <FavoriteImporter
+                backend={boot.workspace.session.backend}
+                courses={boot.workspace.courses}
+                shared={sharedFavorite}
+                onShareConsumed={() => setSharedFavorite(null)}
+                onChanged={handleWorkspaceChanged}
+              />
+            </View>
           </>
         ) : (
           <>
@@ -1741,6 +1823,13 @@ export default function App() {
           </>
         )}
       </ScrollView>
+      {workspace ? (
+        <SharedImport
+          busy={isBusy}
+          onVideo={(url) => openShared("video", url)}
+          onFavorite={(url) => openShared("favorite", url)}
+        />
+      ) : null}
       {screen === "study" && todayTasks.undoLabel ? (
         <View style={styles.undoRow} testID="completion-notice">
           <Text style={styles.undoText} numberOfLines={2} accessibilityLiveRegion="polite">
@@ -1880,7 +1969,7 @@ const monoFont = Platform.select({
   default: "Courier",
 });
 
-const styles = StyleSheet.create({
+const useStyles = makeStyles({
   scroll: {
     flex: 1,
   },

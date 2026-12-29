@@ -1,8 +1,8 @@
+import { makeStyles } from "../theme.tsx";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
   Pressable,
-  StyleSheet,
   Text,
   TextInput,
   View,
@@ -159,6 +159,7 @@ function findPreviewDay(
 }
 
 function ErrorBox({ error }: { error: UiError }) {
+  const styles = useStyles();
   return (
     <View style={styles.errorBox}>
       <Text style={styles.errorCode}>{error.code}</Text>
@@ -168,6 +169,7 @@ function ErrorBox({ error }: { error: UiError }) {
 }
 
 function PreviewWarnings({ warnings }: { warnings: ScheduleWarning[] }) {
+  const styles = useStyles();
   if (warnings.length === 0) return null;
   return (
     <View style={styles.previewWarnings}>
@@ -207,6 +209,7 @@ function ActionButton({
   testID,
   onPress,
 }: ActionButtonProps) {
+  const styles = useStyles();
   const blocked = disabled || loading;
   return (
     <Pressable
@@ -251,6 +254,7 @@ function PendingTaskCard({
   moveDisabled,
   onSelect,
 }: PendingTaskCardProps) {
+  const styles = useStyles();
   return (
     <View
       style={[styles.taskCard, selected ? styles.taskCardSelected : null]}
@@ -291,6 +295,7 @@ function PendingTaskCard({
 
 
 function StaticTaskCard({ task }: { task: TaskDTO }) {
+  const styles = useStyles();
   const completed = task.status === "done";
   return (
     <View style={[styles.taskCard, styles.taskCardStatic]}>
@@ -322,6 +327,7 @@ export default function ScheduleWorkbench({
   onChanged,
   onCatchUpRequired,
 }: ScheduleWorkbenchProps) {
+  const styles = useStyles();
   const activePlan = course.activePlan;
   const activePlanId = activePlan?.id ?? null;
   const dailyEpisodes = activePlan?.dailyEpisodes ?? null;
@@ -944,7 +950,7 @@ export default function ScheduleWorkbench({
   );
 }
 
-const styles = StyleSheet.create({
+const useStyles = makeStyles({
   root: {
     gap: 14,
   },

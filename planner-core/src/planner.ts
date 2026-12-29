@@ -451,6 +451,26 @@ function coverageOk(
   }
   const blockedIds = new Set(state.blockedTasks.map((task) => task.taskId));
   const supersededIds = new Set(state.supersedeTaskIds);
+  const splitDoneByEpisode = new Map<string, PlanState["splitDoneTasks"]>();
+  for (const split of state.splitDoneTasks) {
+    const splits = splitDoneByEpisode.get(split.episodeId);
+    if (splits) {
+      splits.push(split);
+    } else {
+      splitDoneByEpisode.set(split.episodeId, [split]);
+    }
+  }
+  const previewTasksByEpisode = new Map<string, PlanDay["tasks"]>();
+  for (const day of days) {
+    for (const task of day.tasks) {
+      const tasks = previewTasksByEpisode.get(task.episodeId);
+      if (tasks) {
+        tasks.push(task);
+      } else {
+        previewTasksByEpisode.set(task.episodeId, [task]);
+      }
+    }
+  }
   for (const episode of course.episodes) {
     const plannable =
       episode.available !== false &&
@@ -479,26 +499,20 @@ function coverageOk(
         continue;
       }
     }
-    for (const split of state.splitDoneTasks) {
-      if (split.episodeId === episode.id) {
-        if (
-          !Number.isInteger(split.startSec) ||
-          !Number.isInteger(split.endSec) ||
-          split.startSec < 0 ||
-          split.endSec <= split.startSec ||
-          split.endSec > episode.durationSec
-        ) {
-          return false;
-        }
-        intervals.push({ startSec: split.startSec, endSec: split.endSec });
+    for (const split of splitDoneByEpisode.get(episode.id) ?? []) {
+      if (
+        !Number.isInteger(split.startSec) ||
+        !Number.isInteger(split.endSec) ||
+        split.startSec < 0 ||
+        split.endSec <= split.startSec ||
+        split.endSec > episode.durationSec
+      ) {
+        return false;
       }
+      intervals.push({ startSec: split.startSec, endSec: split.endSec });
     }
-    for (const day of days) {
-      for (const task of day.tasks) {
-        if (task.episodeId === episode.id) {
-          intervals.push({ startSec: task.startSec, endSec: task.endSec });
-        }
-      }
+    for (const task of previewTasksByEpisode.get(episode.id) ?? []) {
+      intervals.push({ startSec: task.startSec, endSec: task.endSec });
     }
 
     for (const interval of intervals) {

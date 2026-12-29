@@ -1,8 +1,8 @@
-import { useMemo, useRef, useState } from "react";
+import { makeStyles } from "../theme.tsx";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
   Pressable,
-  StyleSheet,
   Text,
   TextInput,
   View,
@@ -17,6 +17,8 @@ import type {
 } from "../../backend/src/index.ts";
 
 interface FavoriteImporterProps {
+  shared?: {url:string} | null;
+  onShareConsumed?: () => void;
   backend: BackendServices;
   courses: CourseSummaryDTO[];
   onChanged: () => Promise<void>;
@@ -190,6 +192,7 @@ function ImporterButton({
   tone?: "primary" | "secondary";
   onPress: () => void;
 }) {
+  const styles = useStyles();
   const blocked = disabled || loading;
   const spinnerColor = tone === "primary" ? "#FFFDF8" : "#164E46";
   return (
@@ -230,6 +233,7 @@ function FavoriteErrorNotice({
   error: UiError;
   title?: string;
 }) {
+  const styles = useStyles();
   const isAuth = isPrivateFavoriteError(error);
   return (
     <View style={styles.errorBox}>
@@ -246,10 +250,13 @@ function FavoriteErrorNotice({
 }
 
 export default function FavoriteImporter({
+  shared,
+  onShareConsumed,
   backend,
   courses,
   onChanged,
 }: FavoriteImporterProps) {
+  const styles = useStyles();
   const [url, setUrl] = useState("");
   const [favorite, setFavorite] = useState<FavoriteState | null>(null);
   const [selectedBvids, setSelectedBvids] = useState<Set<string>>(
@@ -293,9 +300,16 @@ export default function FavoriteImporter({
     resetPreviewState();
   }
 
-  async function previewFavorite() {
+  useEffect(() => {
+    if (!shared || busy || requestLock.current) return;
+    setUrl(shared.url);
+    onShareConsumed?.();
+    void previewFavorite(shared.url);
+  }, [shared, busy]);
+
+  async function previewFavorite(input = url) {
     if (busy || requestLock.current) return;
-    const trimmed = url.trim();
+    const trimmed = input.trim();
     if (!trimmed) {
       setPreviewError({
         code: "VALIDATION_FAILED",
@@ -792,7 +806,7 @@ export default function FavoriteImporter({
   );
 }
 
-const styles = StyleSheet.create({
+const useStyles = makeStyles({
   card: {
     backgroundColor: "#FFFDF8",
     borderColor: "#DCD6C8",

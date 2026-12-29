@@ -1,9 +1,9 @@
+import { makeStyles } from "../theme.tsx";
 import { useEffect, useState } from "react";
 import {
   ActivityIndicator,
   Platform,
   Pressable,
-  StyleSheet,
   Text,
   View,
 } from "react-native";
@@ -75,6 +75,7 @@ function formatMonthRange(start: string): string {
 }
 
 function InlineError({ error }: { error: UiError }) {
+  const styles = useStyles();
   return (
     <View style={styles.errorBox}>
       <Text selectable style={styles.errorCode}>
@@ -98,6 +99,7 @@ function MetricCard({
   seconds: number;
   testID: string;
 }) {
+  const styles = useStyles();
   return (
     <View style={styles.metricCard}>
       <Text style={styles.metricLabel}>{label}</Text>
@@ -114,6 +116,7 @@ export default function StatsScreen({
   onOpenDate,
   onAdjust,
 }: StatsScreenProps) {
+  const styles = useStyles();
   const [summary, setSummary] = useState<StatsSummaryDTO | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<UiError | null>(null);
@@ -317,7 +320,7 @@ export default function StatsScreen({
   );
 }
 
-const styles = StyleSheet.create({
+const useStyles = makeStyles({
   root: {
     gap: 14,
   },

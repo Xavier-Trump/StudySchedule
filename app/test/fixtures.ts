@@ -134,7 +134,7 @@ export function makeSession(backend: BackendServices): AppSession {
   return {
     backend,
     migration: {
-      currentVersion: 2,
+      currentVersion: 3,
       appliedVersions: [],
     },
   };

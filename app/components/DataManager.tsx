@@ -1,8 +1,8 @@
+import { makeStyles } from "../theme.tsx";
 import { useRef, useState } from "react";
 import {
   ActivityIndicator,
   Pressable,
-  StyleSheet,
   Text,
   View,
 } from "react-native";
@@ -130,6 +130,7 @@ function CountPills({
   prefix?: string;
   testID: string;
 }) {
+  const styles = useStyles();
   return (
     <View style={styles.countRow} testID={testID}>
       {countItems(counts).map((item) => (
@@ -161,6 +162,7 @@ function ManagerButton({
   tone?: "primary" | "neutral" | "danger" | "warning";
   onPress: () => void;
 }) {
+  const styles = useStyles();
   const blocked = disabled || busy;
   const spinnerColor =
     tone === "primary" || tone === "danger"
@@ -213,6 +215,7 @@ export default function DataManager({
   backend,
   onRestored,
 }: DataManagerProps) {
+  const styles = useStyles();
   const [expanded, setExpanded] = useState(false);
   const [metaLoaded, setMetaLoaded] = useState(false);
   const [lastExport, setLastExport] = useState<string | null>(null);
@@ -776,7 +779,7 @@ export default function DataManager({
   );
 }
 
-const styles = StyleSheet.create({
+const useStyles = makeStyles({
   root: {
     backgroundColor: "#FFFDF8",
     borderColor: "#DCD6C8",

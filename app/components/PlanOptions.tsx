@@ -1,4 +1,5 @@
-import { Pressable, StyleSheet, Text, TextInput, View } from "react-native";
+import { makeStyles } from "../theme.tsx";
+import { Pressable, Text, TextInput, View } from "react-native";
 
 import {
   PLAN_MODE_OPTIONS,
@@ -28,6 +29,7 @@ export default function PlanOptions({
   editor,
   disabled,
 }: PlanOptionsProps) {
+  const styles = useStyles();
   const modeOption = PLAN_MODE_OPTIONS.find(
     (option) => option.value === editor.planMode,
   );
@@ -298,7 +300,7 @@ export default function PlanOptions({
   );
 }
 
-const styles = StyleSheet.create({
+const useStyles = makeStyles({
   fieldLabel: {
     color: "#2A3531",
     fontSize: 13,

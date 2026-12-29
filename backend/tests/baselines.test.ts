@@ -1,6 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 
+import { createBackend } from "../src/index.ts";
 import { BackendError } from "../src/errors.ts";
 import { createHistoryService } from "../src/services/history.ts";
 import {
@@ -17,6 +19,8 @@ import {
 
 const NOW = new Date("2026-11-25T04:00:00.000Z");
 const DATE = "2026-11-25";
+const sha256 = (text: string) =>
+  createHash("sha256").update(text).digest("hex");
 
 function createBaselineTestDb() {
   const driver = createTestDb();
@@ -474,5 +478,105 @@ test("B5 两模式中途写入失败时整批回滚，修复后同凭证可安�
     } finally {
       driver.close();
     }
+  }
+});
+
+test("B5 时长缩短后旧 manual 不再算基线，可按当前时长重新补记且保留旧历史", () => {
+  const driver = createBaselineTestDb();
+  insertCourse(driver, "course_shortened");
+  seedEpisodes(driver, "course_shortened", 1, 600);
+  let current = new Date(NOW);
+  const backend = createBackend(driver, {
+    now: () => new Date(current),
+    sha256,
+  });
+
+  try {
+    const first = backend.history.addManual(
+      "course_shortened",
+      "course_shortened_e1",
+      "2026-11-20",
+    );
+    assert.equal(backend.baselines.list("course_shortened").baselineCount, 1);
+    const oldRecord = driver
+      .prepare("SELECT * FROM watch_records WHERE id = ?")
+      .get<Record<string, unknown>>(first.id);
+    assert.ok(oldRecord);
+
+    driver
+      .prepare("UPDATE episodes SET duration_sec = 300 WHERE id = ?")
+      .run("course_shortened_e1");
+    driver
+      .prepare("UPDATE courses SET version = version + 1 WHERE id = ?")
+      .run("course_shortened");
+    current = new Date(NOW.getTime() + 1000);
+
+    assert.equal(backend.baselines.list("course_shortened").baselineCount, 0);
+    assert.equal(backend.stats.get().totalDurationSec, 300);
+    const preview = backend.baselines.preview("course_shortened", {
+      mode: "dated",
+      rangeText: "1",
+      watchedOn: "2026-11-20",
+      expectedVersion: 3,
+    });
+    assert.equal(preview.existingCount, 0);
+    assert.equal(preview.newCount, 1);
+
+    const applied = backend.baselines.apply(preview.changeId as string);
+    assert.equal(applied.appliedCount, 1);
+    assert.equal(applied.courseVersion, 4);
+    assert.equal(count(driver, "watch_records"), 2);
+    assert.equal(backend.baselines.list("course_shortened").baselineCount, 1);
+    assert.equal(backend.stats.get().totalDurationSec, 300);
+    const entries = backend.history.get("2026-11-20", "2026-11-20").days[0]
+      .entries;
+    assert.equal(entries.length, 2);
+    const oldEntry = entries.find((entry) => entry.id === first.id);
+    const newEntry = entries.find((entry) => entry.id !== first.id);
+    assert.equal(oldEntry?.endSec, 600);
+    assert.equal(newEntry?.startSec, 0);
+    assert.equal(newEntry?.endSec, 300);
+    assert.deepEqual(
+      driver.prepare("SELECT * FROM watch_records WHERE id = ?").get(first.id),
+      oldRecord,
+    );
+  } finally {
+    driver.close();
+  }
+});
+
+test("恢复后缓存的 baselines 代理调用新实例，旧基线预览失效", () => {
+  const driver = createBaselineTestDb();
+  insertCourse(driver, "course_proxy");
+  seedEpisodes(driver, "course_proxy", 1, 600);
+  const backend = createBackend(driver, {
+    now: () => new Date(NOW),
+    sha256,
+  });
+
+  try {
+    const cached = backend.baselines;
+    const oldPreview = cached.preview("course_proxy", {
+      mode: "unknown_date",
+      rangeText: "1",
+    });
+    const snapshot = backend.backup.exportJson();
+    const restore = backend.backup.preview(snapshot);
+    backend.backup.apply(restore.changeId);
+
+    assert.equal(backend.baselines, cached);
+    expectCode(
+      () => cached.apply(oldPreview.changeId as string),
+      "PREVIEW_EXPIRED",
+    );
+    assert.equal(backend.baselines.list("course_proxy").baselineCount, 0);
+
+    const fresh = cached.preview("course_proxy", {
+      mode: "unknown_date",
+      rangeText: "1",
+    });
+    assert.equal(cached.apply(fresh.changeId as string).appliedCount, 1);
+  } finally {
+    driver.close();
   }
 });

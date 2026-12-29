@@ -59,3 +59,23 @@ test("损坏、并发修改和写入中断都保留当前主库", () => {
     assert.equal(api.courses.get("math")?.title, "保留");
   } finally { db.close(); }
 });
+
+test("导入拒绝校验和正确但丢失替代映射或完成历史的文件", () => {
+  const {db, api} = fixture();
+  try {
+    const original = api.backup.exportJson();
+    for (const key of ["taskSupersessions", "watchRecords"]) {
+      const { checksum, ...body } = JSON.parse(original);
+      assert.ok(body.payload[key].length > 0);
+      body.payload[key] = [];
+      const sorted = JSON.stringify(body, (_, value) => {
+        if (!value || typeof value !== "object" || Array.isArray(value)) return value;
+        return Object.fromEntries(Object.keys(value).sort().map((name) => [name, value[name]]));
+      });
+      const text = JSON.stringify({ ...body, checksum: "sha256:" + sha256(sorted) });
+      assert.notEqual(JSON.parse(text).checksum, checksum);
+      assert.throws(() => api.backup.preview(text), { code: "IMPORT_INVALID" });
+      assert.equal(api.backup.exportJson(), original);
+    }
+  } finally { db.close(); }
+});

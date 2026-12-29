@@ -1,9 +1,9 @@
+import { makeStyles } from "../theme.tsx";
 import { useRef, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
   Pressable,
-  StyleSheet,
   Text,
   View,
 } from "react-native";
@@ -92,6 +92,7 @@ function CourseActionButton({
   tone?: "neutral" | "danger" | "primary";
   onPress: () => void;
 }) {
+  const styles = useStyles();
   const blocked = disabled || loading;
   const spinnerColor =
     tone === "primary" ? "#FFFDF8" : "#164E46";
@@ -137,6 +138,7 @@ export default function CourseActions({
   course,
   onChanged,
 }: CourseActionsProps) {
+  const styles = useStyles();
   const [busy, setBusy] = useState<BusyAction>(null);
   const [preview, setPreview] =
     useState<CourseRefreshPreviewDTO | null>(null);
@@ -494,7 +496,7 @@ export default function CourseActions({
   );
 }
 
-const styles = StyleSheet.create({
+const useStyles = makeStyles({
   root: {
     borderTopColor: "#E7E0D2",
     borderTopWidth: 1,

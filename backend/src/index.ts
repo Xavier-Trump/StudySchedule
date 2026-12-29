@@ -382,7 +382,14 @@ export function createBackend(
   return {
     analytics: createAnalyticsService(driver, now),
     backup,
-    get baselines() { return baselines; },
+    baselines: {
+      preview: (courseId, input) => baselines.preview(courseId, input),
+      apply: (changeId) => baselines.apply(changeId),
+      cancel: (changeId) => baselines.cancel(changeId),
+      list: (courseId) => baselines.list(courseId),
+      withdraw: (courseId, episodeId, expectedVersion) =>
+        baselines.withdraw(courseId, episodeId, expectedVersion),
+    },
     preferences: createPreferencesService(driver),
     settings: {
       get: () => getSettings(driver),

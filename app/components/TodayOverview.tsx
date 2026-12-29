@@ -1,5 +1,6 @@
+import { makeStyles } from "../theme.tsx";
 import { useState } from "react";
-import { Pressable, StyleSheet, Text, View } from "react-native";
+import { Pressable, Text, View } from "react-native";
 
 import type { TaskDTO } from "../../backend/src/index.ts";
 import type { Workspace } from "../hooks/useWorkspace.ts";
@@ -51,11 +52,10 @@ export default function TodayOverview({
   busy,
   onSelect,
 }: TodayOverviewProps) {
+  const styles = useStyles();
   const [expanded, setExpanded] = useState(true);
   const day = workspace.day;
-  const nextPendingDate =
-    (day as Workspace["day"] & { nextPendingDate?: string | null })
-      .nextPendingDate ?? null;
+  const nextPendingDate = day.nextPendingDate;
   const tasks = day.tasks.filter((task) => !isSuperseded(task));
   const taskMap = new Map<string, TaskDTO[]>();
   for (const task of tasks) {
@@ -181,7 +181,7 @@ export default function TodayOverview({
   );
 }
 
-const styles = StyleSheet.create({
+const useStyles = makeStyles({
   root: { backgroundColor: "#FFFDF8", borderColor: "#DCD6C8", borderRadius: 16, borderWidth: 1, padding: 16 },
   header: { alignItems: "center", flexDirection: "row", gap: 10, justifyContent: "space-between" },
   flex: { flex: 1 },

@@ -89,6 +89,30 @@ class StudyToolsModule : Module() {
 
   override fun definition() = ModuleDefinition {
     Name("StudyTools")
+    Events("onShare")
+
+    OnCreate {
+      captureShareIntent(appContext.currentActivity?.intent)
+      appContext.reactContext?.let { context ->
+        ReminderNotifier.ensureChannel(context)
+        ReminderScheduler.syncFromState(context)
+        TodayWidgetProvider.refreshAndScheduleIfPresent(context)
+      }
+    }
+
+    OnNewIntent { intent ->
+      captureShareIntent(intent)
+    }
+
+    OnActivityEntersForeground {
+      captureShareIntent(appContext.currentActivity?.intent)
+    }
+
+    OnStartObserving("onShare") {
+      if (ShareInbox.hasPending()) {
+        sendEvent("onShare")
+      }
+    }
 
     RegisterActivityContracts {
       documentLauncher = registerForActivityResult(DocumentContract())
@@ -96,6 +120,26 @@ class StudyToolsModule : Module() {
 
     Function("sha256") { text: String ->
       sha256Hex(text)
+    }
+
+    Function("updateToday") { date: String, done: Int, pending: Int, minutes: Int ->
+      updateToday(date, done, pending, minutes)
+    }
+
+    Function("configureReminder") { enabled: Boolean, time: String ->
+      configureReminder(enabled, time)
+    }
+
+    Function("getReminder") {
+      val settings = StudyToolsStore.readReminder(requireApplicationContext())
+      mapOf<String, Any>(
+        "enabled" to settings.enabled,
+        "time" to settings.time,
+      )
+    }
+
+    Function("takeShare") {
+      ShareInbox.take()
     }
 
     AsyncFunction("saveJson") Coroutine { text: String ->
@@ -109,6 +153,88 @@ class StudyToolsModule : Module() {
         openJsonDocument()
       }
     }
+  }
+
+  private fun captureShareIntent(intent: Intent?) {
+    if (ShareInbox.capture(intent)) {
+      sendEvent("onShare")
+    }
+  }
+
+  private fun updateToday(date: String, done: Int, pending: Int, minutes: Int) {
+    if (!ShanghaiTime.isValidDate(date)) {
+      throw CodedException(
+        "ERR_INVALID_DATE",
+        "Today date must be a valid YYYY-MM-DD value.",
+        null,
+      )
+    }
+    if (done < 0 || pending < 0 || minutes < 0) {
+      throw CodedException(
+        "ERR_INVALID_TODAY_SUMMARY",
+        "Today counts and minutes must not be negative.",
+        null,
+      )
+    }
+
+    val context = requireApplicationContext()
+    val saved = StudyToolsStore.saveToday(
+      context = context,
+      date = date,
+      done = done,
+      pending = pending,
+      minutes = minutes,
+      updatedAtMillis = System.currentTimeMillis(),
+    )
+    if (!saved) {
+      throw CodedException(
+        "ERR_STATE_WRITE",
+        "Unable to persist today's widget summary.",
+        null,
+      )
+    }
+
+    if (pending == 0) {
+      ReminderNotifier.cancelNotification(context)
+    }
+    TodayWidgetProvider.refreshAndScheduleIfPresent(context)
+  }
+
+  private fun configureReminder(enabled: Boolean, time: String) {
+    if (!ShanghaiTime.isValidTime(time)) {
+      throw CodedException(
+        "ERR_INVALID_REMINDER_TIME",
+        "Reminder time must be a valid HH:mm value.",
+        null,
+      )
+    }
+
+    val context = requireApplicationContext()
+    val saved = StudyToolsStore.saveReminder(context, enabled, time)
+    if (!saved) {
+      throw CodedException(
+        "ERR_STATE_WRITE",
+        "Unable to persist reminder settings.",
+        null,
+      )
+    }
+
+    if (enabled) {
+      ReminderNotifier.ensureChannel(context)
+      ReminderScheduler.cancelAlarm(context)
+      ReminderScheduler.scheduleNext(context, forceTomorrow = false)
+    } else {
+      ReminderScheduler.cancelAlarm(context)
+      ReminderNotifier.cancelNotification(context)
+    }
+  }
+
+  private fun requireApplicationContext(): Context {
+    return appContext.reactContext ?: throw CodedException(
+      "ERR_APPLICATION_CONTEXT_UNAVAILABLE",
+      "The application context is unavailable.",
+      null,
+    )
   }
 
   private suspend fun <T> runDocumentOperation(block: suspend () -> T): T {

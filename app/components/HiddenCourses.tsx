@@ -1,9 +1,9 @@
+import { makeStyles } from "../theme.tsx";
 import { useRef, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
   Pressable,
-  StyleSheet,
   Text,
   View,
 } from "react-native";
@@ -73,6 +73,7 @@ export default function HiddenCourses({
   courses,
   onRestored,
 }: HiddenCoursesProps) {
+  const styles = useStyles();
   const [expanded, setExpanded] = useState(false);
   const [busyCourseIds, setBusyCourseIds] = useState<string[]>([]);
   const [errorsByCourseId, setErrorsByCourseId] = useState<
@@ -232,7 +233,7 @@ export default function HiddenCourses({
   );
 }
 
-const styles = StyleSheet.create({
+const useStyles = makeStyles({
   root: {
     backgroundColor: "#FFFDF8",
     borderColor: "#DCD6C8",

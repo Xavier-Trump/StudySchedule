@@ -1,6 +1,6 @@
 {
   "name": "kaoyan-backend-m1a",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "private": true,
   "type": "module",
   "description": "In-process study planner backend with SQLite persistence, scheduling, tasks, history, and statistics",

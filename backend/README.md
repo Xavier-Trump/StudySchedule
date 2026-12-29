@@ -13,7 +13,7 @@ because it does not import `node:sqlite` or other Node built-ins.
   warning; `getCalendar(from, to)` for at most 62 days.
 - Public Bilibili video/multi-P preview without login or Cookie use.
 - Local video-course import, course list/detail reads, and deterministic IDs.
-- `daily_episodes` plan preview/apply, replanning from today, and a one-use
+- `daily_episodes`, daily minutes and deadline plan preview/apply, replanning from today, and a one-use
   in-process `changeId`.
 - Task complete/defer/skip and explicit sequence-gap restore actions with
   `tasks.version` optimistic locking.
@@ -31,9 +31,11 @@ because it does not import `node:sqlite` or other Node built-ins.
 - Synchronous `expo-sqlite@58` adapter for React Native.
 
 Course refresh and local video import are implemented. Playback
-progress/reopen, backup import/export, and HTTP transport are not implemented
+progress/reopen and HTTP transport are not implemented
 in this slice. Scheduling algorithms remain in the shared `planner-core`
 package.
+
+JSON backup uses a SHA-256 function supplied through the backend options. Import checks a separate SQLite staging database and replaces local data in one transaction after confirmation. Use analytics.get(courseId, windowDays) for 7/30-day reports and analytics.forecast(courseId) for the study card.
 
 ## Local Quick Start
 
@@ -149,7 +151,7 @@ snapshot at the same course version produces `PREVIEW_EXPIRED`. Both roll back.
 
 ## History and Watched Baseline
 
-The database schema is v2. `watch_records` stores two sources:
+Schema v3 stores undated exclusions separately in `episode_baselines`. `watch_records` stores two sources:
 
 - `task`: written in the same transaction as `completeTask` under
   `wr_task_<taskId>`; repeating completion is idempotent.

@@ -1,8 +1,8 @@
+import { makeStyles } from "../theme.tsx";
 import { useEffect, useRef } from "react";
 import {
   Pressable,
   ScrollView,
-  StyleSheet,
   Text,
   View,
   type ScrollViewInstance,
@@ -25,6 +25,7 @@ export default function CoursePager({
   onSelect,
   onAdd,
 }: CoursePagerProps) {
+  const styles = useStyles();
   const scrollRef = useRef<ScrollViewInstance | null>(null);
   const tabLayouts = useRef<Record<string, { x: number; width: number }>>({});
 
@@ -114,7 +115,7 @@ export default function CoursePager({
   );
 }
 
-const styles = StyleSheet.create({
+const useStyles = makeStyles({
   root: {
     borderBottomColor: "#EEE7DA",
     borderBottomWidth: 1,
