@@ -1,3 +1,4 @@
+import { sha256 } from "../modules/study-tools";
 import {
   useEffect,
   useRef,
@@ -61,7 +62,7 @@ async function initializeSession(): Promise<AppSession> {
   try {
     const migration = migrate(driver, { now: () => new Date() });
     return {
-      backend: createBackend(driver),
+      backend: createBackend(driver, { sha256 }),
       migration,
     };
   } catch (error) {

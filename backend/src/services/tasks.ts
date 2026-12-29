@@ -376,10 +376,12 @@ function isEpisodeResolved(
        WHERE episode_id = ?
          AND source = 'manual'
          AND start_sec <= 0
-         AND end_sec >= ?
+         AND end_sec = ?
+       UNION ALL
+       SELECT 1 FROM episode_baselines WHERE episode_id = ? AND duration_sec = ?
        LIMIT 1`,
     )
-    .get<{ found: number }>(episodeId, durationSec);
+    .get<{ found: number }>(episodeId, durationSec, episodeId, durationSec);
   if (manual) return true;
 
   const intervals = driver

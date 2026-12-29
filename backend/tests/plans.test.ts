@@ -375,30 +375,687 @@ test("apply 拒绝 course version 变化与跨日预览", () => {
   }
 });
 
-test("只实现 daily_episodes，其他模式返回 UNSUPPORTED_MODE", () => {
+test("daily_minutes：按预算跨天拆集、按段完成并持久化可回填参数", () => {
+  const driver = createTestDb();
+  seedCourse(driver, [2700]);
+  const backend = createBackend(driver, { now: () => new Date(NOW) });
+
+  try {
+    const preview = backend.plans.preview(COURSE_ID, {
+      mode: "daily_minutes",
+      dailyMinutes: 30,
+      dailyEpisodes: null,
+      deadline: null,
+      maxDailyMinutes: null,
+      speed: 1,
+      noteFactor: 1,
+      startDate: DATE,
+      restWeekdays: [],
+      skipDates: [],
+      positionPolicy: "replan_full",
+    });
+    assert.equal(preview.mode, "daily_minutes");
+    assert.equal(preview.positionPolicy, "replan_full");
+    assert.equal(preview.dailyMinutes, 30);
+    assert.equal(preview.dailyEpisodes, null);
+    assert.equal(preview.effectiveDailyMinutes, 30);
+    assert.equal(preview.requiredDailyMinutes, 30);
+    assert.equal(preview.feasible, true);
+    assert.equal(preview.finishDate, NEXT_DATE);
+    assert.deepEqual(
+      preview.days.map((day) => [day.date, day.totalMinutes, day.totalVideoSec]),
+      [
+        [DATE, 30, 1800],
+        [NEXT_DATE, 15, 900],
+      ],
+    );
+    assert.deepEqual(
+      preview.days.map((day) =>
+        day.tasks.map((task) => [
+          task.episodeIndex,
+          task.episodeTitle,
+          task.startSec,
+          task.endSec,
+          task.minutes,
+          task.overdue,
+        ]),
+      ),
+      [
+        [[1, "第 1 集", 0, 1800, 30, false]],
+        [[1, "第 1 集", 1800, 2700, 15, false]],
+      ],
+    );
+    assert.deepEqual(preview.params, {
+      mode: "daily_minutes",
+      dailyMinutes: 30,
+      dailyEpisodes: null,
+      deadline: null,
+      maxDailyMinutes: null,
+      speed: 1,
+      noteFactor: 1,
+      startDate: DATE,
+      restWeekdays: [],
+      skipDates: [],
+    });
+    assert.equal(
+      driver
+        .prepare("SELECT COUNT(*) AS count FROM plans")
+        .get<{ count: number }>()?.count,
+      0,
+    );
+
+    const applied = backend.plans.apply(preview.changeId);
+    assert.equal(applied.planId, `pl_${COURSE_ID}_1`);
+    assert.equal(applied.taskCount, 2);
+    const plan = driver
+      .prepare(
+        `SELECT mode,daily_minutes,daily_episodes,deadline,max_daily_minutes,
+                speed_milli,note_milli,rest_weekdays,skip_dates
+         FROM plans WHERE id = ?`,
+      )
+      .get<{
+        mode: string;
+        daily_minutes: number | null;
+        daily_episodes: number | null;
+        deadline: string | null;
+        max_daily_minutes: number | null;
+        speed_milli: number;
+        note_milli: number;
+        rest_weekdays: string;
+        skip_dates: string;
+      }>(applied.planId);
+    assert.equal(plan?.mode, "daily_minutes");
+    assert.equal(plan?.daily_minutes, 30);
+    assert.equal(plan?.daily_episodes, null);
+    assert.equal(plan?.deadline, null);
+    assert.equal(plan?.max_daily_minutes, null);
+    assert.equal(plan?.speed_milli, 1000);
+    assert.equal(plan?.note_milli, 1000);
+    assert.equal(plan?.rest_weekdays, "[]");
+    assert.equal(plan?.skip_dates, "[]");
+
+    const activePlan = backend.courses.get(COURSE_ID)?.activePlan;
+    assert.ok(activePlan);
+    assert.equal(activePlan.mode, "daily_minutes");
+    assert.equal(activePlan.dailyMinutes, 30);
+    assert.equal(activePlan.dailyEpisodes, null);
+    assert.equal(activePlan.deadline, null);
+    assert.equal(activePlan.maxDailyMinutes, null);
+    assert.equal(activePlan.speed, 1);
+    assert.equal(activePlan.noteFactor, 1);
+    assert.deepEqual(activePlan.restWeekdays, []);
+    assert.deepEqual(activePlan.skipDates, []);
+    assert.deepEqual(activePlan.params, {
+      mode: "daily_minutes",
+      dailyMinutes: 30,
+      dailyEpisodes: null,
+      deadline: null,
+      maxDailyMinutes: null,
+      speed: 1,
+      noteFactor: 1,
+      startDate: DATE,
+      restWeekdays: [],
+      skipDates: [],
+    });
+
+    const reopened = createBackend(driver, { now: () => new Date(NOW) });
+    const reloaded = reopened.plans.preview(COURSE_ID);
+    assert.equal(reloaded.mode, "daily_minutes");
+    assert.equal(reloaded.dailyMinutes, 30);
+    assert.equal(reloaded.effectiveDailyMinutes, 30);
+    assert.equal(reloaded.isReplan, true);
+    assert.equal(reloaded.basePlanVersion, 1);
+
+    const firstTask = backend.day.get(DATE).tasks[0];
+    assert.ok(firstTask);
+    const completed = backend.tasks.complete(firstTask.id, firstTask.version);
+    assert.equal(completed.status, "done");
+    const watched = driver
+      .prepare(
+        `SELECT start_sec,end_sec,source FROM watch_records WHERE task_id = ?`,
+      )
+      .get<{ start_sec: number; end_sec: number; source: string }>(
+        firstTask.id,
+      );
+    assert.deepEqual({ ...watched }, {
+      start_sec: 0,
+      end_sec: 1800,
+      source: "task",
+    });
+    assert.equal(backend.day.get(NEXT_DATE).tasks[0].status, "pending");
+  } finally {
+    driver.close();
+  }
+});
+
+test("daily_minutes：休息日、单次跳过、speed 与 noteFactor 参与生效参数", () => {
+  const driver = createTestDb();
+  seedCourse(driver, [1800]);
+  const backend = createBackend(driver, { now: () => new Date(NOW) });
+
+  try {
+    const preview = backend.plans.preview(COURSE_ID, {
+      mode: "daily_minutes",
+      dailyMinutes: 15,
+      dailyEpisodes: null,
+      deadline: null,
+      maxDailyMinutes: null,
+      speed: 2,
+      noteFactor: 1.5,
+      startDate: DATE,
+      restWeekdays: [3],
+      skipDates: [DATE, NEXT_DATE],
+    });
+    assert.equal(preview.speed, 2);
+    assert.equal(preview.noteFactor, 1.5);
+    assert.deepEqual(preview.restWeekdays, [3]);
+    assert.deepEqual(preview.skipDates, [DATE, NEXT_DATE]);
+    assert.deepEqual(
+      preview.days.map((day) => day.date),
+      ["2026-11-27", "2026-11-28"],
+    );
+    assert.deepEqual(
+      preview.days.map((day) =>
+        day.tasks.map((task) => [task.startSec, task.endSec]),
+      ),
+      [
+        [[0, 1200]],
+        [[1200, 1800]],
+      ],
+    );
+
+    const applied = backend.plans.apply(preview.changeId);
+    const plan = driver
+      .prepare(
+        `SELECT speed_milli,note_milli,rest_weekdays,skip_dates
+         FROM plans WHERE id = ?`,
+      )
+      .get<{
+        speed_milli: number;
+        note_milli: number;
+        rest_weekdays: string;
+        skip_dates: string;
+      }>(applied.planId);
+    assert.equal(plan?.speed_milli, 2000);
+    assert.equal(plan?.note_milli, 1500);
+    assert.equal(plan?.rest_weekdays, "[3]");
+    assert.equal(plan?.skip_dates, JSON.stringify([DATE, NEXT_DATE]));
+    const activePlan = backend.courses.get(COURSE_ID)?.activePlan;
+    assert.equal(activePlan?.speed, 2);
+    assert.equal(activePlan?.noteFactor, 1.5);
+    assert.deepEqual(activePlan?.restWeekdays, [3]);
+    assert.deepEqual(activePlan?.skipDates, [DATE, NEXT_DATE]);
+  } finally {
+    driver.close();
+  }
+});
+
+test("deadline：线性取最低预算，feasible 时按 required 保存并回填生效参数", () => {
+  const driver = createTestDb();
+  seedCourse(driver, [7200]);
+  const backend = createBackend(driver, { now: () => new Date(NOW) });
+  const input = {
+    mode: "deadline" as const,
+    dailyMinutes: null,
+    dailyEpisodes: null,
+    deadline: "2026-11-26",
+    maxDailyMinutes: 90,
+    speed: 1,
+    noteFactor: 1,
+    startDate: DATE,
+    restWeekdays: [],
+    skipDates: [],
+  };
+
+  try {
+    const preview = backend.plans.preview(COURSE_ID, input);
+    assert.equal(preview.mode, "deadline");
+    assert.equal(preview.requiredDailyMinutes, 60);
+    assert.equal(preview.effectiveDailyMinutes, 60);
+    assert.equal(preview.feasible, true);
+    assert.equal(preview.finishDate, "2026-11-26");
+    assert.equal(preview.maxDailyMinutes, 90);
+    assert.equal(preview.dailyMinutes, 60);
+    assert.equal(preview.dailyEpisodes, null);
+    assert.deepEqual(preview.days.map((day) => day.totalMinutes), [60, 60]);
+    assert.equal(
+      preview.warnings.some(
+        (warning) => warning.code === "DEADLINE_INFEASIBLE",
+      ),
+      false,
+    );
+
+    const tight = backend.plans.preview(COURSE_ID, {
+      ...input,
+      maxDailyMinutes: 60,
+    });
+    assert.equal(tight.requiredDailyMinutes, 60);
+    assert.equal(tight.effectiveDailyMinutes, 60);
+    assert.equal(tight.feasible, true);
+
+    const applied = backend.plans.apply(preview.changeId);
+    const plan = driver
+      .prepare(
+        `SELECT mode,daily_minutes,daily_episodes,deadline,max_daily_minutes
+         FROM plans WHERE id = ?`,
+      )
+      .get<{
+        mode: string;
+        daily_minutes: number | null;
+        daily_episodes: number | null;
+        deadline: string | null;
+        max_daily_minutes: number | null;
+      }>(applied.planId);
+    assert.deepEqual({ ...plan }, {
+      mode: "deadline",
+      daily_minutes: 60,
+      daily_episodes: null,
+      deadline: "2026-11-26",
+      max_daily_minutes: 90,
+    });
+    const activePlan = backend.courses.get(COURSE_ID)?.activePlan;
+    assert.equal(activePlan?.mode, "deadline");
+    assert.equal(activePlan?.dailyMinutes, 60);
+    assert.equal(activePlan?.deadline, "2026-11-26");
+    assert.equal(activePlan?.maxDailyMinutes, 90);
+    assert.equal(activePlan?.params.dailyMinutes, 60);
+
+    const reloaded = backend.plans.preview(COURSE_ID);
+    assert.equal(reloaded.mode, "deadline");
+    assert.equal(reloaded.requiredDailyMinutes, 60);
+    assert.equal(reloaded.effectiveDailyMinutes, 60);
+    assert.equal(reloaded.deadline, "2026-11-26");
+    assert.equal(reloaded.maxDailyMinutes, 90);
+  } finally {
+    driver.close();
+  }
+});
+
+test("deadline：不可行预览完整标 overdue，未确认 apply 拒绝并消费令牌", () => {
+  const driver = createTestDb();
+  seedCourse(driver, [7200]);
+  const backend = createBackend(driver, { now: () => new Date(NOW) });
+  const input = {
+    mode: "deadline" as const,
+    dailyMinutes: null,
+    dailyEpisodes: null,
+    deadline: "2026-11-26",
+    maxDailyMinutes: 45,
+    speed: 1,
+    noteFactor: 1,
+    startDate: DATE,
+    restWeekdays: [],
+    skipDates: [],
+  };
+
+  try {
+    const preview = backend.plans.preview(COURSE_ID, input);
+    assert.equal(preview.feasible, false);
+    assert.equal(preview.requiredDailyMinutes, 60);
+    assert.equal(preview.effectiveDailyMinutes, 45);
+    assert.equal(preview.finishDate, "2026-11-27");
+    assert.deepEqual(
+      preview.days.map((day) => day.totalMinutes),
+      [45, 45, 30],
+    );
+    assert.deepEqual(
+      preview.days.map((day) => day.tasks.map((task) => task.overdue)),
+      [[false], [false], [true]],
+    );
+    const warning = preview.warnings.find(
+      (item) => item.code === "DEADLINE_INFEASIBLE",
+    );
+    assert.ok(warning);
+    assert.deepEqual(warning.details, {
+      deadline: "2026-11-26",
+      maxDailyMinutes: 45,
+      requiredDailyMinutes: 60,
+    });
+
+    const before = {
+      plans: tableRows(driver, "plans").length,
+      tasks: tableRows(driver, "tasks").length,
+      courseVersion: backend.courses.get(COURSE_ID)?.version,
+    };
+    expectCode(
+      () => backend.plans.apply(preview.changeId),
+      "DEADLINE_INFEASIBLE",
+    );
+    assert.deepEqual(
+      {
+        plans: tableRows(driver, "plans").length,
+        tasks: tableRows(driver, "tasks").length,
+        courseVersion: backend.courses.get(COURSE_ID)?.version,
+      },
+      before,
+    );
+    expectCode(
+      () => backend.plans.apply(preview.changeId, true),
+      "PREVIEW_EXPIRED",
+    );
+
+    const acceptedPreview = backend.plans.preview(COURSE_ID, input);
+    const accepted = backend.plans.apply(acceptedPreview.changeId, true);
+    assert.equal(accepted.taskCount, 3);
+    assert.equal(accepted.finishDate, "2026-11-27");
+    const plan = driver
+      .prepare(
+        `SELECT daily_minutes,max_daily_minutes,deadline FROM plans WHERE id = ?`,
+      )
+      .get<{
+        daily_minutes: number;
+        max_daily_minutes: number;
+        deadline: string;
+      }>(accepted.planId);
+    assert.deepEqual({ ...plan }, {
+      daily_minutes: 45,
+      max_daily_minutes: 45,
+      deadline: "2026-11-26",
+    });
+    assert.equal(backend.day.get("2026-11-27").tasks[0].overdue, true);
+  } finally {
+    driver.close();
+  }
+});
+
+test("三种模式拒绝无工作日；deadline 早于开始日与模式互斥字段在写入前拒绝", () => {
   const driver = createTestDb();
   seedCourse(driver, [600]);
   const backend = createBackend(driver, { now: () => new Date(NOW) });
+  const allDays = [1, 2, 3, 4, 5, 6, 7];
 
   try {
     expectCode(
       () =>
         backend.plans.preview(COURSE_ID, {
           mode: "daily_minutes",
+          dailyMinutes: 30,
+          restWeekdays: allDays,
+          skipDates: [],
         }),
-      "UNSUPPORTED_MODE",
+      "NO_WORKDAYS",
     );
     expectCode(
       () =>
         backend.plans.preview(COURSE_ID, {
-          dailyMinutes: 90,
-        } as never),
-      "UNSUPPORTED_MODE",
+          mode: "daily_episodes",
+          dailyEpisodes: 1,
+          restWeekdays: allDays,
+          skipDates: [],
+        }),
+      "NO_WORKDAYS",
     );
+    expectCode(
+      () =>
+        backend.plans.preview(COURSE_ID, {
+          mode: "deadline",
+          dailyMinutes: null,
+          dailyEpisodes: null,
+          deadline: NEXT_DATE,
+          maxDailyMinutes: 60,
+          restWeekdays: allDays,
+          skipDates: [],
+        }),
+      "NO_WORKDAYS",
+    );
+    expectCode(
+      () =>
+        backend.plans.preview(COURSE_ID, {
+          mode: "deadline",
+          dailyMinutes: null,
+          dailyEpisodes: null,
+          deadline: "2026-11-24",
+          maxDailyMinutes: 60,
+          restWeekdays: [],
+          skipDates: [],
+        }),
+      "DEADLINE_IMPOSSIBLE",
+    );
+    expectCode(
+      () =>
+        backend.plans.preview(COURSE_ID, {
+          mode: "daily_minutes",
+          dailyMinutes: 30,
+          dailyEpisodes: 2,
+          restWeekdays: [],
+          skipDates: [],
+        }),
+      "INVALID_PLAN_PARAMS",
+    );
+    expectCode(
+      () =>
+        backend.plans.preview(COURSE_ID, {
+          mode: "daily_episodes",
+          dailyMinutes: 30,
+          dailyEpisodes: 1,
+          restWeekdays: [],
+          skipDates: [],
+        }),
+      "INVALID_PLAN_PARAMS",
+    );
+    expectCode(
+      () =>
+        backend.plans.preview(COURSE_ID, {
+          mode: "daily_episodes",
+          dailyEpisodes: 1,
+          deadline: NEXT_DATE,
+          restWeekdays: [],
+          skipDates: [],
+        }),
+      "UNSUPPORTED_PLAN_COMBINATION",
+    );
+    assert.equal(tableRows(driver, "plans").length, 0);
+    assert.equal(tableRows(driver, "tasks").length, 0);
     expectCode(
       () => backend.plans.preview("missing"),
       "COURSE_NOT_FOUND",
     );
+  } finally {
+    driver.close();
+  }
+});
+
+test("daily_minutes 显式重排为 replan_full：done/skipped 冻结，全部可排 pending 被接管", () => {
+  for (const action of ["complete", "skip"] as const) {
+    const driver = createTestDb();
+    seedCourse(driver, [2700]);
+    const backend = createBackend(driver, { now: () => new Date(NOW) });
+
+    try {
+      const firstPreview = backend.plans.preview(COURSE_ID, {
+        mode: "daily_minutes",
+        dailyMinutes: 30,
+        dailyEpisodes: null,
+        deadline: null,
+        maxDailyMinutes: null,
+        speed: 1,
+        noteFactor: 1,
+        startDate: DATE,
+        restWeekdays: [],
+        skipDates: [],
+      });
+      backend.plans.apply(firstPreview.changeId);
+      const frozen = backend.day.get(DATE).tasks[0];
+      const oldPending = backend.day.get(NEXT_DATE).tasks[0];
+      assert.ok(frozen);
+      assert.ok(oldPending);
+      if (action === "complete") {
+        backend.tasks.complete(frozen.id, frozen.version);
+      } else {
+        backend.tasks.skip(frozen.id, frozen.version, "不再看这一段");
+      }
+      const frozenBefore = driver
+        .prepare("SELECT * FROM tasks WHERE id = ?")
+        .get<Record<string, unknown>>(frozen.id);
+      assert.ok(frozenBefore);
+
+      const preview = backend.plans.preview(COURSE_ID, {
+        mode: "daily_minutes",
+        dailyMinutes: 20,
+        dailyEpisodes: null,
+        deadline: null,
+        maxDailyMinutes: null,
+        speed: 1,
+        noteFactor: 1,
+        startDate: DATE,
+        restWeekdays: [],
+        skipDates: [],
+      });
+      assert.equal(preview.isReplan, true);
+      assert.equal(preview.planVersion, 2);
+      assert.deepEqual(preview.keepTaskIds, [frozen.id]);
+      assert.deepEqual(preview.supersedeTaskIds, [oldPending.id]);
+      assert.equal(preview.splitDoneTasks.length, 0);
+      assert.deepEqual(
+        preview.days.map((day) =>
+          day.tasks.map((task) => [task.startSec, task.endSec]),
+        ),
+        [[[1800, 2700]]],
+      );
+
+      const applied = backend.plans.apply(preview.changeId);
+      assert.equal(applied.keptTaskCount, 1);
+      assert.equal(applied.supersededTaskCount, 1);
+      assert.equal(applied.taskCount, 1);
+      const frozenAfter = driver
+        .prepare("SELECT * FROM tasks WHERE id = ?")
+        .get<Record<string, unknown>>(frozen.id);
+      assert.deepEqual(frozenAfter, frozenBefore);
+      const oldPendingAfter = driver
+        .prepare("SELECT status FROM tasks WHERE id = ?")
+        .get<{ status: string }>(oldPending.id);
+      assert.equal(oldPendingAfter?.status, "superseded");
+      const replacement = driver
+        .prepare(
+          `SELECT episode_id,start_sec,end_sec,status
+           FROM tasks WHERE plan_id = ?`,
+        )
+        .get<{
+          episode_id: string;
+          start_sec: number;
+          end_sec: number;
+          status: string;
+        }>(applied.planId);
+      assert.deepEqual({ ...replacement }, {
+        episode_id: "ep1",
+        start_sec: 1800,
+        end_sec: 2700,
+        status: "pending",
+      });
+    } finally {
+      driver.close();
+    }
+  }
+});
+
+test("deadline 显式重排沿用全部生效参数并从今天处理剩余区间", () => {
+  const driver = createTestDb();
+  seedCourse(driver, [7200]);
+  const backend = createBackend(driver, { now: () => new Date(NOW) });
+
+  try {
+    const firstPreview = backend.plans.preview(COURSE_ID, {
+      mode: "deadline",
+      dailyMinutes: null,
+      dailyEpisodes: null,
+      deadline: "2026-11-26",
+      maxDailyMinutes: 90,
+      speed: 1.25,
+      noteFactor: 1.25,
+      startDate: DATE,
+      restWeekdays: [1],
+      skipDates: ["2026-12-01"],
+    });
+    assert.equal(firstPreview.effectiveDailyMinutes, 60);
+    backend.plans.apply(firstPreview.changeId);
+    const firstTask = backend.day.get(DATE).tasks[0];
+    assert.ok(firstTask);
+    backend.tasks.complete(firstTask.id, firstTask.version);
+    const frozenBefore = driver
+      .prepare("SELECT * FROM tasks WHERE id = ?")
+      .get<Record<string, unknown>>(firstTask.id);
+
+    const applied = backend.plans.replanWithActiveSettings(COURSE_ID);
+    assert.ok(applied);
+    assert.equal(applied.planVersion, 2);
+    assert.equal(applied.keptTaskCount, 1);
+    assert.equal(applied.supersededTaskCount, 1);
+    assert.equal(applied.taskCount, 2);
+    assert.equal(applied.finishDate, "2026-11-26");
+    const frozenAfter = driver
+      .prepare("SELECT * FROM tasks WHERE id = ?")
+      .get<Record<string, unknown>>(firstTask.id);
+    assert.deepEqual(frozenAfter, frozenBefore);
+
+    const activePlan = backend.courses.get(COURSE_ID)?.activePlan;
+    assert.equal(activePlan?.mode, "deadline");
+    assert.equal(activePlan?.dailyMinutes, 30);
+    assert.equal(activePlan?.maxDailyMinutes, 90);
+    assert.equal(activePlan?.deadline, "2026-11-26");
+    assert.equal(activePlan?.speed, 1.25);
+    assert.equal(activePlan?.noteFactor, 1.25);
+    assert.deepEqual(activePlan?.restWeekdays, [1]);
+    assert.deepEqual(activePlan?.skipDates, ["2026-12-01"]);
+    assert.equal(activePlan?.params.dailyMinutes, 30);
+    assert.equal(activePlan?.params.maxDailyMinutes, 90);
+
+    const reloaded = backend.plans.preview(COURSE_ID);
+    assert.equal(reloaded.mode, "deadline");
+    assert.equal(reloaded.requiredDailyMinutes, 30);
+    assert.equal(reloaded.effectiveDailyMinutes, 30);
+    assert.equal(reloaded.deadline, "2026-11-26");
+    assert.equal(reloaded.maxDailyMinutes, 90);
+  } finally {
+    driver.close();
+  }
+});
+
+test("daily_minutes 计划拒绝 daily_episodes 专属的顺延、修复、加餐和移动且 catchUp 不接管", () => {
+  const driver = createTestDb();
+  seedCourse(driver, [2700]);
+  let current = new Date(NOW);
+  const backend = createBackend(driver, { now: () => new Date(current) });
+
+  try {
+    const preview = backend.plans.preview(COURSE_ID, {
+      mode: "daily_minutes",
+      dailyMinutes: 30,
+      dailyEpisodes: null,
+      deadline: null,
+      maxDailyMinutes: null,
+      speed: 1,
+      noteFactor: 1,
+      startDate: DATE,
+      restWeekdays: [],
+      skipDates: [],
+    });
+    backend.plans.apply(preview.changeId);
+    const task = backend.day.get(DATE).tasks[0];
+    assert.ok(task);
+    expectCode(
+      () => backend.tasks.defer(task.id, task.version),
+      "UNSUPPORTED_MODE",
+    );
+    expectCode(
+      () => backend.tasks.restoreSequenceGap(task.id, task.version),
+      "UNSUPPORTED_MODE",
+    );
+    expectCode(
+      () => backend.schedule.previewExtra(COURSE_ID, 1),
+      "UNSUPPORTED_MODE",
+    );
+    expectCode(
+      () => backend.schedule.previewMove(task.id, NEXT_DATE),
+      "UNSUPPORTED_MODE",
+    );
+
+    const beforeCatchUp = JSON.stringify(tableRows(driver, "tasks"));
+    current = new Date("2026-11-26T04:00:00.000Z");
+    const caughtUp = backend.tasks.catchUpOverdue();
+    assert.equal(caughtUp.affectedPlanCount, 0);
+    assert.equal(caughtUp.reflowedTaskCount, 0);
+    assert.equal(caughtUp.movedTaskCount, 0);
+    assert.equal(JSON.stringify(tableRows(driver, "tasks")), beforeCatchUp);
   } finally {
     driver.close();
   }
@@ -2283,4 +2940,20 @@ test("隐藏课程重复导入提示前往课程库恢复", async () => {
   } finally {
     driver.close();
   }
+});
+
+test("分钟计划的跨日积压即使今天无任务也可发现，普通读取不重排", () => {
+  const driver = createTestDb();
+  try {
+    seedCourse(driver, [600]);
+    const backend = createBackend(driver, { now: () => NOW });
+    const plan = backend.plans.preview(COURSE_ID, {
+      mode: "daily_minutes", dailyMinutes: 30,
+    });
+    backend.plans.apply(plan.changeId);
+    const day = backend.day.get(NEXT_DATE);
+    assert.deepEqual(day.tasks, []);
+    assert.deepEqual(day.overdueCourseIds, [COURSE_ID]);
+    assert.equal(backend.day.get(DATE).tasks.length, 1);
+  } finally { driver.close(); }
 });

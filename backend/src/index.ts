@@ -1,3 +1,5 @@
+import { createBaselineService } from "./services/baselines.ts";
+import { createBackupService } from "./services/backup.ts";
 import { createPreferencesService } from "./services/preferences.ts";
 import type { UndoReceipt } from "./services/tasks.ts";
 import { undoCompletion } from "./services/history.ts";
@@ -133,10 +135,15 @@ export type {
   GlobalDailyOverloadDetails,
   HiddenCourseSummaryDTO,
   PlanApplyDTO,
+  PlanBlockedTaskDTO,
+  PlanClippedTaskDTO,
   PlanMode,
+  PlanParamsDTO,
+  PlanPositionIssueDTO,
   PlanPreviewDTO,
   PlanPreviewDayDTO,
   PlanPreviewTaskDTO,
+  PlanSplitDoneTaskDTO,
   RestoreCourseResultDTO,
   SequenceGapDTO,
   SourceEpisodeDTO,
@@ -190,12 +197,15 @@ export type {
 } from "./services/schedule.ts";
 
 export interface BackendOptions {
+  sha256?: (text: string) => string;
   fetch?: FetchLike;
   now?: () => Date;
   fetchTimeoutMs?: number;
 }
 
 export interface BackendServices {
+  backup: ReturnType<typeof createBackupService>;
+  baselines: ReturnType<typeof createBaselineService>;
   preferences: ReturnType<typeof createPreferencesService>;
   settings: {
     get(): ReturnType<typeof getSettings>;
@@ -255,6 +265,7 @@ export interface BackendServices {
     ): ReturnType<ReturnType<typeof createPlansService>["preview"]>;
     apply(
       changeId: string,
+      acceptOverdue?: boolean,
     ): ReturnType<ReturnType<typeof createPlansService>["apply"]>;
     replanWithActiveSettings(
       courseId: string,
@@ -351,13 +362,24 @@ export function createBackend(
     return fetchImpl;
   }
 
-  const plans = createPlansService(driver, now);
+  let plans = createPlansService(driver, now);
   const history = createHistoryService(driver, now);
   const stats = createStatsService(driver, now);
-  const schedule = createScheduleService(driver, now);
-  const courses = createCoursesService(driver, now);
+  let schedule = createScheduleService(driver, now);
+  let courses = createCoursesService(driver, now);
 
+  let baselines = createBaselineService(driver, now);
+  const sha256 = options.sha256 ?? (() => { throw new Error("当前环境未提供备份校验功能"); });
+  const backup = createBackupService(driver, now, sha256, () => {
+    // Discard every pre-restore preview, including tokens for identically versioned rows.
+    plans = createPlansService(driver, now);
+    courses = createCoursesService(driver, now);
+    schedule = createScheduleService(driver, now);
+    baselines = createBaselineService(driver, now);
+  });
   return {
+    backup,
+    get baselines() { return baselines; },
     preferences: createPreferencesService(driver),
     settings: {
       get: () => getSettings(driver),
@@ -410,7 +432,8 @@ export function createBackend(
     },
     plans: {
       preview: (courseId, input) => plans.preview(courseId, input),
-      apply: (changeId) => plans.apply(changeId),
+      apply: (changeId, acceptOverdue) =>
+        plans.apply(changeId, acceptOverdue),
       replanWithActiveSettings: (courseId) =>
         plans.replanWithActiveSettings(courseId),
     },

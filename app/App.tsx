@@ -1,3 +1,6 @@
+import BaselineEditor from "./components/BaselineEditor.tsx";
+import DataManager from "./components/DataManager.tsx";
+import TodayOverview from "./components/TodayOverview.tsx";
 import { StatusBar } from "expo-status-bar";
 import {
   useEffect,
@@ -23,6 +26,7 @@ import {
 import {
   shanghaiToday,
   type CatchUpOverdueResultDTO,
+  type PlanMode,
   type SourcePreviewDTO,
   type TaskDTO,
   type Warning,
@@ -32,11 +36,10 @@ import CoursePager from "./components/CoursePager.tsx";
 import FavoriteImporter from "./components/FavoriteImporter.tsx";
 import HistoryCalendar from "./components/HistoryCalendar.tsx";
 import HiddenCourses from "./components/HiddenCourses.tsx";
+import PlanOptions from "./components/PlanOptions.tsx";
 import ScheduleWorkbench from "./components/ScheduleWorkbench.tsx";
 import StatsScreen from "./components/StatsScreen.tsx";
 import {
-  MAX_DAILY_EPISODES,
-  MIN_DAILY_EPISODES,
   clampDailyEpisodes,
   mergeCourseSummaries,
   toUiError,
@@ -44,7 +47,10 @@ import {
   type UiError,
   type Workspace,
 } from "./hooks/useWorkspace.ts";
-import { usePlanEditor } from "./hooks/usePlanEditor.ts";
+import {
+  readActivePlanParams,
+  usePlanEditor,
+} from "./hooks/usePlanEditor.ts";
 import { useTodayTasks } from "./hooks/useTodayTasks.ts";
 
 function warningMatchesCourse(
@@ -93,6 +99,26 @@ function blockedReasonLabel(reason: TaskDTO["blockedReason"]): string {
     default:
       return "";
   }
+}
+
+const PLAN_MODE_LABELS: Record<PlanMode, string> = {
+  daily_minutes: "每天分钟",
+  daily_episodes: "每天集数",
+  deadline: "截止日期",
+};
+
+function planModeLabel(mode: PlanMode | null | undefined): string {
+  return mode ? PLAN_MODE_LABELS[mode] : "未设置";
+}
+
+function formatRestWeekdays(weekdays: number[]): string {
+  if (weekdays.length === 0) return "无";
+  const labels = ["", "周一", "周二", "周三", "周四", "周五", "周六", "周日"];
+  return weekdays
+    .slice()
+    .sort((left, right) => left - right)
+    .map((weekday) => labels[weekday] ?? String(weekday))
+    .join("、");
 }
 
 function formatCatchUpSkippedBanner(
@@ -253,6 +279,7 @@ export default function App() {
     "study" | "courses" | "calendar" | "stats"
   >("study");
 
+  const [baselineCourse, setBaselineCourse] = useState<string | null>(null);
   const [sourceUrl, setSourceUrl] = useState("");
   const [sourcePreview, setSourcePreview] =
     useState<SourcePreviewDTO | null>(null);
@@ -304,14 +331,13 @@ export default function App() {
     planPreviewApplied,
     planApplyResult,
     planError,
-    parsedDailyEpisodes,
-    stepperValue,
+    planInputValid,
+    planMode,
+    acceptOverdue,
+    setAcceptOverdue,
     previewPlan,
     applyPlan,
     resetPlanFlow,
-    changeDailyEpisodesText,
-    adjustDailyEpisodes,
-    commitDailyEpisodesInput,
   } = planEditor;
   const {
     todayError,
@@ -347,6 +373,10 @@ export default function App() {
   }, [screen]);
 
   const activePlan = workspace?.course?.activePlan ?? null;
+  const activePlanParams = readActivePlanParams(activePlan);
+  const activePlanMode = activePlan
+    ? (activePlanParams?.mode ?? "daily_episodes")
+    : null;
   const isBusy = busyKey !== null;
   const courseTasks = workspace?.course
     ? workspace.day.tasks.filter(
@@ -372,9 +402,34 @@ export default function App() {
           task.courseId !== workspace.course?.id,
       ).length
     : 0;
+  const [showAllPlanPreviewDays, setShowAllPlanPreviewDays] =
+    useState(false);
+  const planPreviewMode: PlanMode | null = planPreview
+    ? (planPreview?.mode ?? planMode)
+    : null;
+  const planPreviewEffectiveDailyMinutes =
+    planPreview?.effectiveDailyMinutes ?? null;
+  const planPreviewRequiredDailyMinutes =
+    planPreview?.requiredDailyMinutes ?? null;
+  const planPreviewTasks = planPreview
+    ? planPreview.days.flatMap((day) => day.tasks)
+    : [];
+  const planPreviewOverdueTasks = planPreviewTasks.filter(
+    (task) =>
+      task.overdue === true,
+  );
+  const hasNonEpisodeOverdueTasks =
+    activePlanMode !== null &&
+    activePlanMode !== "daily_episodes" &&
+    (workspace?.day.overdueCourseIds?.includes(selectedId ?? "") ||
+      courseTasks.some((task) => task.status === "pending" && task.overdue));
   useEffect(() => {
     scrollRef.current?.scrollTo({ animated: false, y: 0 });
   }, [screen, workspace?.course?.id]);
+
+  useEffect(() => {
+    setShowAllPlanPreviewDays(false);
+  }, [planPreview?.changeId]);
 
   useEffect(() => {
     if (screen !== "courses") setLibraryNotice(null);
@@ -451,7 +506,6 @@ export default function App() {
     todayTasks.dismissUndo();
     const next = await refreshWorkspace();
     if (
-      screen === "calendar" &&
       workspace?.course?.version !== next.course?.version
     ) {
       planEditor.invalidateUnappliedPreview();
@@ -647,6 +701,20 @@ export default function App() {
               onChanged={handleWorkspaceChanged}
             />
 
+            {boot.workspace.session.backend.backup ? (
+              <DataManager
+                backend={boot.workspace.session.backend}
+                onRestored={async () => {
+                  todayTasks.dismissUndo();
+                  resetPlanFlow();
+                  changeSourceUrl("");
+                  const last = boot.workspace.session.backend.preferences.last();
+                  const restored = await refreshWorkspace(last ?? "");
+                  setDailyEpisodesText(String(restored.course?.activePlan?.dailyEpisodes ?? restored.settings.defaultDailyEpisodes));
+                  bumpWorkbenchRefresh();
+                }}
+              />
+            ) : null}
             <HiddenCourses
               backend={boot.workspace.session.backend}
               courses={workspace?.hiddenCourses ?? []}
@@ -752,6 +820,9 @@ export default function App() {
           </>
         ) : (
           <>
+            {workspace ? (
+              <TodayOverview workspace={workspace} busy={isBusy} onSelect={selectCourse} />
+            ) : null}
             {workspace &&
             workspace.catchUp &&
             workspace.catchUp.skippedPlans.length > 0 ? (
@@ -841,13 +912,23 @@ export default function App() {
                     </View>
                     <View style={styles.courseStatCard}>
                       <Text style={styles.courseStatValue}>
-                        {activePlan?.dailyEpisodes ?? "—"}
+                        {activePlanMode === "daily_episodes"
+                          ? (activePlanParams?.dailyEpisodes ?? "—")
+                          : activePlanMode
+                            ? (activePlanParams?.dailyMinutes ?? "—")
+                            : "—"}
                       </Text>
-                      <Text style={styles.courseStatLabel}>集 / 天</Text>
+                      <Text style={styles.courseStatLabel}>
+                        {activePlanMode &&
+                        activePlanMode !== "daily_episodes"
+                          ? "分钟 / 天"
+                          : "集 / 天"}
+                      </Text>
                     </View>
                   </View>
 
-                  {workspace.course.sequenceGap ? (
+                  {workspace.course.sequenceGap &&
+                  activePlanMode === "daily_episodes" ? (
                     <View
                       style={styles.sequenceGapBanner}
                       testID="sequence-gap-banner"
@@ -928,6 +1009,25 @@ export default function App() {
               </View>
             )}
 
+            {workspace?.course && workspace.session.backend.baselines ? (
+              <View>
+                <ActionButton
+                  testID="baseline-toggle"
+                  tone="secondary"
+                  label={baselineCourse === workspace.course.id ? "收起已看设置" : "批量设置已看范围"}
+                  disabled={isBusy}
+                  onPress={() => setBaselineCourse(baselineCourse === selectedId ? null : selectedId ?? null)}
+                />
+                {baselineCourse === workspace.course.id ? (
+                  <BaselineEditor
+                    key={workspace.course.id}
+                    backend={workspace.session.backend}
+                    course={workspace.course}
+                    onChanged={handleWorkspaceChanged}
+                  />
+                ) : null}
+              </View>
+            ) : null}
             {workspace?.course ? (
               <View style={styles.card}>
                 <Text style={styles.cardTitle}>学习计划</Text>
@@ -940,11 +1040,82 @@ export default function App() {
                       当前生效计划
                     </Text>
                     <InfoRow
-                      label="每天集数"
+                      label="计划模式"
+                      value={planModeLabel(activePlanMode)}
+                    />
+                    {activePlanMode === "daily_minutes" ? (
+                      <InfoRow
+                        label="每天分钟"
+                        value={
+                          activePlanParams?.dailyMinutes === null ||
+                          activePlanParams?.dailyMinutes === undefined
+                            ? "未设置"
+                            : `${activePlanParams.dailyMinutes} 分钟/天`
+                        }
+                      />
+                    ) : null}
+                    {activePlanMode === "daily_episodes" ? (
+                      <InfoRow
+                        label="每天集数"
+                        value={
+                          activePlan.dailyEpisodes === null
+                            ? "未设置"
+                            : `${activePlan.dailyEpisodes} 集/天`
+                        }
+                      />
+                    ) : null}
+                    {activePlanMode === "deadline" ? (
+                      <>
+                        <InfoRow
+                          label="最晚学完日"
+                          value={activePlanParams?.deadline ?? "未设置"}
+                        />
+                        <InfoRow
+                          label="每天分钟上限"
+                          value={
+                            activePlanParams?.maxDailyMinutes === null ||
+                            activePlanParams?.maxDailyMinutes === undefined
+                              ? "未设置"
+                              : `${activePlanParams.maxDailyMinutes} 分钟/天`
+                          }
+                        />
+                        <InfoRow
+                          label="生效每天分钟"
+                          value={
+                            activePlanParams?.dailyMinutes === null ||
+                            activePlanParams?.dailyMinutes === undefined
+                              ? "未设置"
+                              : `${activePlanParams.dailyMinutes} 分钟/天`
+                          }
+                        />
+                      </>
+                    ) : null}
+                    {activePlanParams?.speed !== null &&
+                    activePlanParams?.speed !== undefined ? (
+                      <InfoRow
+                        label="倍速"
+                        value={`${activePlanParams.speed}×`}
+                      />
+                    ) : null}
+                    {activePlanParams?.noteFactor !== null &&
+                    activePlanParams?.noteFactor !== undefined ? (
+                      <InfoRow
+                        label="笔记系数"
+                        value={String(activePlanParams.noteFactor)}
+                      />
+                    ) : null}
+                    <InfoRow
+                      label="每周休息日"
+                      value={formatRestWeekdays(
+                        activePlanParams?.restWeekdays ?? [],
+                      )}
+                    />
+                    <InfoRow
+                      label="单次跳过日期"
                       value={
-                        activePlan.dailyEpisodes === null
-                          ? "未设置"
-                          : `${activePlan.dailyEpisodes} 集/天`
+                        (activePlanParams?.skipDates ?? []).length === 0
+                          ? "无"
+                          : (activePlanParams?.skipDates ?? []).join("、")
                       }
                     />
                     <InfoRow
@@ -959,69 +1130,15 @@ export default function App() {
                 ) : null}
                 <Text style={styles.cardSubtitle}>
                   {activePlan
-                    ? "已有生效计划。调整每天集数并确认后，会保留已完成/已跳过任务，从今天起重排未完成任务；分集和日期全部由后端生成。"
-                    : `为「${workspace.course.title}」设置每天学习集数并预览。分集和日期全部来自后端计划器。`}
+                    ? "已有生效计划，已回填生效参数。选择模式并调整参数后先预览，确认应用会保留已完成/已跳过任务，从今天起重排未完成任务。"
+                    : `为「${workspace.course.title}」选择计划模式并填写参数，预览每天的任务后再确认应用。`}
                 </Text>
 
-                <Text style={styles.fieldLabel}>
-                  每天学习集数（{MIN_DAILY_EPISODES}–
-                  {MAX_DAILY_EPISODES}）
-                </Text>
-                <View style={styles.stepperRow}>
-                  <Pressable
-                    accessibilityLabel="减少每天学习集数"
-                    accessibilityRole="button"
-                    disabled={isBusy || stepperValue <= MIN_DAILY_EPISODES}
-                    onPress={() => adjustDailyEpisodes(-1)}
-                    style={({ pressed }) => [
-                      styles.stepperButton,
-                      (isBusy ||
-                        stepperValue <= MIN_DAILY_EPISODES) &&
-                        styles.buttonDisabled,
-                      pressed && styles.buttonPressed,
-                    ]}
-                    testID="daily-episodes-decrease"
-                  >
-                    <Text style={styles.stepperButtonText}>−</Text>
-                  </Pressable>
-                  <TextInput
-                    editable={!isBusy}
-                    keyboardType="number-pad"
-                    maxLength={2}
-                    onBlur={commitDailyEpisodesInput}
-                    onChangeText={changeDailyEpisodesText}
-                    selectTextOnFocus
-                    style={styles.episodesInput}
-                    testID="daily-episodes-input"
-                    value={dailyEpisodesText}
-                  />
-                  <Pressable
-                    accessibilityLabel="增加每天学习集数"
-                    accessibilityRole="button"
-                    disabled={isBusy || stepperValue >= MAX_DAILY_EPISODES}
-                    onPress={() => adjustDailyEpisodes(1)}
-                    style={({ pressed }) => [
-                      styles.stepperButton,
-                      (isBusy ||
-                        stepperValue >= MAX_DAILY_EPISODES) &&
-                        styles.buttonDisabled,
-                      pressed && styles.buttonPressed,
-                    ]}
-                    testID="daily-episodes-increase"
-                  >
-                    <Text style={styles.stepperButtonText}>＋</Text>
-                  </Pressable>
-                </View>
-                {parsedDailyEpisodes === null ? (
-                  <Text style={styles.validationText}>
-                    请输入 {MIN_DAILY_EPISODES}–
-                    {MAX_DAILY_EPISODES} 的整数。
-                  </Text>
-                ) : null}
+                <PlanOptions editor={planEditor} disabled={isBusy} />
 
                 <View style={styles.buttonSpacer} />
                 <ActionButton
-                  disabled={isBusy || parsedDailyEpisodes === null}
+                  disabled={isBusy || !planInputValid}
                   label={activePlan ? "预览重新排期" : "预览计划"}
                   loading={busyKey === "plan-preview"}
                   loadingLabel="计算中…"
@@ -1037,6 +1154,7 @@ export default function App() {
                     !planPreview ||
                     planPreview.courseId !== workspace.course.id ||
                     !planPreview.coverageOk ||
+                    (!planPreview.feasible && !acceptOverdue) ||
                     planPreviewApplied
                   }
                   label={
@@ -1070,12 +1188,44 @@ export default function App() {
                   </Text>
                 ) : null}
 
+                {planPreview &&
+                !planPreview.feasible &&
+                planPreviewMode === "deadline" ? (
+                  <View
+                    style={styles.overdueAcceptBox}
+                    testID="overdue-accept-box"
+                  >
+                    <Text style={styles.warningText}>
+                      该计划无法在截止日期前完成，仍会按每天分钟上限排出全部任务。
+                    </Text>
+                    <Pressable
+                      accessibilityRole="checkbox"
+                      accessibilityState={{
+                        checked: acceptOverdue,
+                        disabled: isBusy,
+                      }}
+                      disabled={isBusy}
+                      onPress={() => setAcceptOverdue(!acceptOverdue)}
+                      style={({ pressed }) => [
+                        styles.acceptCheckboxRow,
+                        pressed && !isBusy && styles.buttonPressed,
+                      ]}
+                      testID="accept-overdue-checkbox"
+                    >
+                      <Text style={styles.acceptCheckboxText}>
+                        {acceptOverdue ? "☑" : "☐"} 接受超期任务
+                      </Text>
+                    </Pressable>
+                  </View>
+                ) : null}
+
                 {planPreview ? (
                   <View style={styles.detailBox}>
-                    <Text style={styles.subheading}>
+                    <Text style={styles.subheading} testID="plan-preview-panel">
                       {planPreview.isReplan
                         ? "重新排期预览"
-                        : "计划预览"}
+                        : "计划预览"}{" "}
+                      · {planModeLabel(planPreviewMode)}
                     </Text>
                     {planPreview.isReplan ? (
                       <View
@@ -1112,8 +1262,29 @@ export default function App() {
                       label="生效开始"
                       value={planPreview.effectiveStartDate}
                     />
+                    {planPreviewMode === "deadline" ? (
+                      <InfoRow
+                        label="所需最低预算"
+                        value={
+                          planPreviewRequiredDailyMinutes === null
+                            ? "当前目标无法达成"
+                            : `${planPreviewRequiredDailyMinutes} 分钟/天`
+                        }
+                      />
+                    ) : null}
+                    {planPreviewMode === "daily_minutes" ||
+                    planPreviewMode === "deadline" ? (
+                      <InfoRow
+                        label="实际采用预算"
+                        value={
+                          planPreviewEffectiveDailyMinutes === null
+                            ? "—"
+                            : `${planPreviewEffectiveDailyMinutes} 分钟/天`
+                        }
+                      />
+                    ) : null}
                     <InfoRow
-                      label="预计完成"
+                      label="预计结束日"
                       value={planPreview.finishDate}
                     />
                     <InfoRow
@@ -1144,14 +1315,48 @@ export default function App() {
                       label="计划总天数"
                       value={`${planPreview.days.length} 天`}
                     />
+                    {planPreviewMode === "deadline" ? (
+                      <InfoRow
+                        label="超期项"
+                        value={`${planPreviewOverdueTasks.length} 个`}
+                      />
+                    ) : null}
+                    {planPreviewMode === "deadline" &&
+                    !planPreview.feasible ? (
+                      <Text style={styles.validationText}>
+                        当前目标无法达成：按每天分钟上限无法在截止日期前学完。可放宽截止日期、提高每天上限，或勾选“接受超期任务”后保存。
+                      </Text>
+                    ) : null}
                     <Text style={styles.smallLabel}>计划警告</Text>
                     <WarningList warnings={planPreview.warnings} />
 
                     <Text style={styles.daysHeading}>
-                      前 {Math.min(3, planPreview.days.length)} 天（共{" "}
-                      {planPreview.days.length} 天）
+                      {showAllPlanPreviewDays
+                        ? `全部 ${planPreview.days.length} 天`
+                        : `前 ${Math.min(3, planPreview.days.length)} 天（共 ${planPreview.days.length} 天）`}
                     </Text>
-                    {planPreview.days.slice(0, 3).map((day) => (
+                    {planPreview.days.length > 3 ? (
+                      <Pressable
+                        accessibilityRole="button"
+                        onPress={() =>
+                          setShowAllPlanPreviewDays((value) => !value)
+                        }
+                        style={({ pressed }) =>
+                          pressed && styles.buttonPressed
+                        }
+                        testID="plan-preview-toggle-days"
+                      >
+                        <Text style={styles.previewToggleText}>
+                          {showAllPlanPreviewDays
+                            ? "收起后 3 天"
+                            : `展开全部 ${planPreview.days.length} 天`}
+                        </Text>
+                      </Pressable>
+                    ) : null}
+                    {(showAllPlanPreviewDays
+                      ? planPreview.days
+                      : planPreview.days.slice(0, 3)
+                    ).map((day) => (
                       <View
                         key={day.date}
                         style={styles.previewDay}
@@ -1164,22 +1369,49 @@ export default function App() {
                             {day.totalMinutes} 分钟
                           </Text>
                         </View>
-                        {day.tasks.map((task, index) => (
-                          <View
-                            key={`${day.date}-${task.episodeId}-${index}`}
-                            style={styles.previewTask}
-                          >
-                            <Text style={styles.previewTaskTitle}>
-                              第 {task.index} 集 · {task.title || "未命名"}
-                            </Text>
-                            <Text style={styles.previewTaskMeta}>
-                              {task.startSec}–{task.endSec} 秒 ·{" "}
-                              {task.plannedMinutes} 分钟
-                            </Text>
-                          </View>
-                        ))}
+                        {day.tasks.map((task, index) => {
+                          const taskView =
+                            task;
+                          const episodeIndex =
+                            taskView.episodeIndex ??
+                            taskView.index ??
+                            index + 1;
+                          const episodeTitle =
+                            taskView.episodeTitle ??
+                            taskView.title ??
+                            "未命名";
+                          const plannedMinutes =
+                            taskView.minutes ??
+                            taskView.plannedMinutes ??
+                            0;
+                          return (
+                            <View
+                              key={`${day.date}-${task.episodeId}-${index}`}
+                              style={styles.previewTask}
+                            >
+                              <Text style={styles.previewTaskTitle}>
+                                第 {episodeIndex} 集 ·{" "}
+                                {episodeTitle || "未命名"}
+                              </Text>
+                              <Text style={styles.previewTaskMeta}>
+                                {task.startSec}–{task.endSec} 秒 ·{" "}
+                                {plannedMinutes} 分钟
+                                {taskView.overdue ? " · 超期" : ""}
+                              </Text>
+                            </View>
+                          );
+                        })}
                       </View>
                     ))}
+                    <View style={styles.previewActionRow}>
+                      <ActionButton
+                        disabled={isBusy}
+                        label="取消预览"
+                        onPress={resetPlanFlow}
+                        testID="plan-preview-cancel-button"
+                        tone="secondary"
+                      />
+                    </View>
                   </View>
                 ) : null}
 
@@ -1211,7 +1443,9 @@ export default function App() {
               </View>
             ) : null}
 
-            {workspace?.course ? (
+            {workspace?.course &&
+            (activePlanMode === null ||
+              activePlanMode === "daily_episodes") ? (
               <ScheduleWorkbench
                 backend={workspace.session.backend}
                 course={workspace.course}
@@ -1259,7 +1493,10 @@ export default function App() {
                     </Text>
                   </View>
                   <Text style={styles.footnote}>
-                    当天已完成的集占用当天集数额度；已完成记录会保留在今日。
+                    {activePlanMode === null ||
+                    activePlanMode === "daily_episodes"
+                      ? "当天已完成的集占用当天集数额度；已完成记录会保留在今日。"
+                      : "分钟型计划按片段完成，每张任务卡只记录对应的起止区间。"}
                   </Text>
 
                   {todayError ? (
@@ -1281,9 +1518,37 @@ export default function App() {
                     </View>
                   ) : null}
 
+                  {hasNonEpisodeOverdueTasks ? (
+                    <View
+                      style={styles.overdueReplanBox}
+                      testID="overdue-replan-banner"
+                    >
+                      <Text style={styles.warningText}>
+                        当前计划有逾期任务。{planModeLabel(activePlanMode)}
+                        计划不会自动顺延，请手动重新排期。
+                      </Text>
+                      <View style={styles.blockSpacer}>
+                        <ActionButton
+                          disabled={isBusy}
+                          label="预览重新排期"
+                          loading={busyKey === "plan-preview"}
+                          loadingLabel="计算中…"
+                          onPress={() => {
+                            void previewPlan();
+                          }}
+                          testID="overdue-replan-button"
+                          tone="secondary"
+                        />
+                      </View>
+                    </View>
+                  ) : null}
+
                   {courseTasks.length === 0 ? (
                     <Text style={styles.emptyText}>
-                      这门课今天没有安排任务。可在上方调整每天集数并重新排期，或用「加餐」往后多看几集。
+                      {activePlanMode === null ||
+                      activePlanMode === "daily_episodes"
+                        ? "这门课今天没有安排任务。可在上方调整每天集数并重新排期，或用「加餐」往后多看几集。"
+                        : "这门课今天没有安排任务。可在上方调整计划参数并重新排期。"}
                     </Text>
                   ) : (
                     courseTasks.map((task) => {
@@ -1324,8 +1589,8 @@ export default function App() {
                             </Text>
                           </View>
                           <InfoRow
-                            label="片段"
-                            value={`${task.startSec}–${task.endSec} 秒`}
+                            label="起止位置"
+                            value={`${task.startSec}–${task.endSec} 秒（${formatHms(task.startSec)}–${formatHms(task.endSec)}）`}
                           />
                           <InfoRow
                             label="计划时长"
@@ -1355,6 +1620,10 @@ export default function App() {
                           {task.overdue ? (
                             <Text style={styles.warningText}>
                               该任务为逾期任务。
+                              {activePlanMode !== null &&
+                              activePlanMode !== "daily_episodes"
+                                ? "请使用上方的手动重排入口。"
+                                : ""}
                             </Text>
                           ) : null}
 
@@ -1363,7 +1632,11 @@ export default function App() {
                               <View style={styles.flexButton}>
                                 <ActionButton
                                   disabled={isBusy}
-                                  label="看完了"
+                                  label={
+                                    activePlanMode === "daily_episodes"
+                                      ? "看完了"
+                                      : "完成本段"
+                                  }
                                   loading={completeBusy}
                                   loadingLabel="保存中…"
                                   onPress={() => {
@@ -1372,25 +1645,35 @@ export default function App() {
                                   testID="task-complete-button"
                                 />
                               </View>
-                              <View style={styles.flexButton}>
-                                <ActionButton
-                                  disabled={isBusy}
-                                  label="移到队尾"
-                                  loading={deferBusy}
-                                  loadingLabel="排队中…"
-                                  onPress={() => {
-                                    void updateTask(task, "defer");
-                                  }}
-                                  testID="task-defer-button"
-                                  tone="secondary"
-                                />
-                              </View>
+                              {activePlanMode === "daily_episodes" ? (
+                                <View style={styles.flexButton}>
+                                  <ActionButton
+                                    disabled={isBusy}
+                                    label="移到队尾"
+                                    loading={deferBusy}
+                                    loadingLabel="排队中…"
+                                    onPress={() => {
+                                      void updateTask(task, "defer");
+                                    }}
+                                    testID="task-defer-button"
+                                    tone="secondary"
+                                  />
+                                </View>
+                              ) : null}
                             </View>
                           ) : null}
 
-                          {task.status === "pending" ? (
+                          {task.status === "pending" &&
+                          activePlanMode === "daily_episodes" ? (
                             <Text style={styles.deferHint}>
                               移到队尾后，按每天集数重新安排待办。
+                            </Text>
+                          ) : null}
+                          {task.status === "pending" &&
+                          activePlanMode !== null &&
+                          activePlanMode !== "daily_episodes" ? (
+                            <Text style={styles.deferHint}>
+                              完成本段只记录这张任务卡的观看区间。
                             </Text>
                           ) : null}
 
@@ -1960,6 +2243,36 @@ const styles = StyleSheet.create({
     lineHeight: 18,
     marginTop: 7,
   },
+  overdueAcceptBox: {
+    backgroundColor: "#FFF6E5",
+    borderColor: "#E8C98F",
+    borderRadius: 10,
+    borderWidth: 1,
+    marginTop: 12,
+    padding: 11,
+  },
+  overdueReplanBox: {
+    backgroundColor: "#FFF6E5",
+    borderColor: "#E8C98F",
+    borderRadius: 10,
+    borderWidth: 1,
+    marginTop: 12,
+    padding: 11,
+  },
+  acceptCheckboxRow: {
+    backgroundColor: "#FFFDF8",
+    borderColor: "#B97A17",
+    borderRadius: 8,
+    borderWidth: 1,
+    marginTop: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 9,
+  },
+  acceptCheckboxText: {
+    color: "#6D4A1B",
+    fontSize: 13,
+    fontWeight: "700",
+  },
   okText: {
     color: "#164E46",
     fontSize: 13,
@@ -2114,6 +2427,15 @@ const styles = StyleSheet.create({
     fontSize: 11,
     lineHeight: 16,
     marginTop: 2,
+  },
+  previewToggleText: {
+    color: "#164E46",
+    fontSize: 12,
+    fontWeight: "700",
+    marginBottom: 3,
+  },
+  previewActionRow: {
+    marginTop: 10,
   },
   totalsRow: {
     flexDirection: "row",

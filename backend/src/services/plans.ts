@@ -1,3 +1,4 @@
+import { loadWatchedCompletelyEpisodeIds } from "./baselines.ts";
 import { PlannerError } from "../../../planner-core/src/errors.ts";
 import {
   assertSupersessionCoverage,
@@ -6,9 +7,9 @@ import {
 import { planCourseWithSettings } from "../../../planner-core/src/planner.ts";
 import type {
   CourseInput,
-  DailyEpisodesParams,
   EpisodeInput,
   PlanPreview as CorePlanPreview,
+  PlanParams,
   TaskInput,
   Warning as PlannerWarning,
 } from "../../../planner-core/src/types.ts";
@@ -24,6 +25,7 @@ import {
 import type {
   PlanApplyDTO,
   PlanMode,
+  PlanParamsDTO,
   PlanPreviewDTO,
   PlanPreviewDayDTO,
   PlanPreviewTaskDTO,
@@ -39,7 +41,7 @@ import { getSettings, type Settings } from "./settings.ts";
 const POSITION_POLICY = "replan_full" as const;
 const RESCHEDULE_REASON = "reschedule";
 
-const KNOWN_PLANNER_ERRORS = new Set<BackendErrorCode>([
+const KNOWN_PLANNER_ERRORS = new Set<string>([
   "VALIDATION_FAILED",
   "INVALID_PLAN_PARAMS",
   "START_DATE_IN_PAST",
@@ -50,15 +52,22 @@ const KNOWN_PLANNER_ERRORS = new Set<BackendErrorCode>([
   "PLAN_TOO_LONG",
   "UNSUPPORTED_PLAN_COMBINATION",
   "COVERAGE_MISMATCH",
+  "DEADLINE_IMPOSSIBLE",
+  "DEADLINE_INFEASIBLE",
 ]);
 
 export interface PlanPreviewInput {
   mode?: PlanMode;
-  dailyEpisodes?: number;
+  dailyMinutes?: number | null;
+  dailyEpisodes?: number | null;
+  deadline?: string | null;
+  maxDailyMinutes?: number | null;
   startDate?: string;
   restWeekdays?: number[];
   speed?: number;
   noteFactor?: number;
+  skipDates?: string[];
+  positionPolicy?: "replan_full";
 }
 
 interface CourseRow {
@@ -99,7 +108,10 @@ interface ActivePlanRow {
   id: string;
   version: number;
   mode: PlanMode;
+  daily_minutes: number | null;
   daily_episodes: number | null;
+  deadline: string | null;
+  max_daily_minutes: number | null;
   speed_milli: number;
   note_milli: number;
   rest_weekdays: string;
@@ -109,8 +121,11 @@ interface ActivePlanRow {
 interface ActivePlanInfo {
   id: string;
   version: number;
-  mode: "daily_episodes";
-  dailyEpisodes: number;
+  mode: PlanMode;
+  dailyMinutes: number | null;
+  dailyEpisodes: number | null;
+  deadline: string | null;
+  maxDailyMinutes: number | null;
   speed: number;
   noteFactor: number;
   restWeekdays: number[];
@@ -129,7 +144,7 @@ interface StoredPreview {
   courseId: string;
   courseVersion: number;
   previewDate: string;
-  params: DailyEpisodesParams;
+  params: PlanParams;
   longEpisodeMinutes: number;
   basePlanId: string | null;
   basePlanVersion: number | null;
@@ -150,7 +165,7 @@ interface InsertedTasks {
 
 export interface PlansService {
   preview(courseId: string, input?: PlanPreviewInput): PlanPreviewDTO;
-  apply(changeId: string): PlanApplyDTO;
+  apply(changeId: string, acceptOverdue?: boolean): PlanApplyDTO;
   replanWithActiveSettings(courseId: string): PlanApplyDTO | null;
 }
 
@@ -212,7 +227,8 @@ function loadActivePlanInfo(
   const row = driver
     .prepare(
       `SELECT
-         id,version,mode,daily_episodes,speed_milli,note_milli,
+         id,version,mode,daily_minutes,daily_episodes,deadline,
+         max_daily_minutes,speed_milli,note_milli,
          rest_weekdays,skip_dates
        FROM plans
        WHERE course_id = ? AND status = 'active'
@@ -220,15 +236,27 @@ function loadActivePlanInfo(
     )
     .get<ActivePlanRow>(courseId);
   if (!row) return null;
-  if (row.mode !== "daily_episodes") {
-    fail("UNSUPPORTED_MODE", "当前切片只支持 daily_episodes 计划", {
+  if (
+    row.mode !== "daily_minutes" &&
+    row.mode !== "daily_episodes" &&
+    row.mode !== "deadline"
+  ) {
+    fail("VERSION_CONFLICT", "生效计划的模式非法", {
+      planId: row.id,
       mode: row.mode,
-      supportedMode: "daily_episodes",
     });
   }
-  if (row.daily_episodes === null) {
-    fail("VERSION_CONFLICT", "生效计划缺少 dailyEpisodes，请重新预览", {
+  if (
+    (row.mode === "daily_minutes" && row.daily_minutes === null) ||
+    (row.mode === "daily_episodes" && row.daily_episodes === null) ||
+    (row.mode === "deadline" &&
+      (row.daily_minutes === null ||
+        row.deadline === null ||
+        row.max_daily_minutes === null))
+  ) {
+    fail("VERSION_CONFLICT", "生效计划缺少模式必填参数，请重新预览", {
       planId: row.id,
+      mode: row.mode,
     });
   }
   const restWeekdays = parseJsonArray(
@@ -252,8 +280,16 @@ function loadActivePlanInfo(
   return {
     id: row.id,
     version: Number(row.version),
-    mode: "daily_episodes",
-    dailyEpisodes: Number(row.daily_episodes),
+    mode: row.mode,
+    dailyMinutes:
+      row.daily_minutes === null ? null : Number(row.daily_minutes),
+    dailyEpisodes:
+      row.daily_episodes === null ? null : Number(row.daily_episodes),
+    deadline: row.deadline,
+    maxDailyMinutes:
+      row.max_daily_minutes === null
+        ? null
+        : Number(row.max_daily_minutes),
     speed: Number(row.speed_milli) / 1000,
     noteFactor: Number(row.note_milli) / 1000,
     restWeekdays: restWeekdays as number[],
@@ -308,21 +344,7 @@ function loadCourseInput(
     tasksByEpisode.set(taskRow.episode_id, tasks);
   }
 
-  const watchedCompletelyEpisodeIds = new Set(
-    driver
-      .prepare(
-        `SELECT w.episode_id
-         FROM watch_records w
-         JOIN episodes e ON e.id = w.episode_id
-         WHERE w.course_id = ?
-           AND w.source = 'manual'
-           AND w.start_sec = 0
-           AND w.end_sec = e.duration_sec
-         GROUP BY w.episode_id`,
-      )
-      .all<{ episode_id: string }>(row.id)
-      .map((watched) => watched.episode_id),
-  );
+  const watchedCompletelyEpisodeIds = loadWatchedCompletelyEpisodeIds(driver, row.id);
 
   const episodes: EpisodeInput[] = episodeRows.map((episode) => {
     const base: EpisodeInput = {
@@ -378,22 +400,22 @@ function validatePreviewInput(input: PlanPreviewInput | undefined): void {
   if (!input || typeof input !== "object" || Array.isArray(input)) {
     fail("VALIDATION_FAILED", "计划参数必须是对象");
   }
-  if (input.mode !== undefined && input.mode !== "daily_episodes") {
-    fail(
-      "UNSUPPORTED_MODE",
-      "当前切片只支持 daily_episodes 计划",
-      { mode: input.mode, supportedMode: "daily_episodes" },
-    );
+  if (
+    input.mode !== undefined &&
+    input.mode !== "daily_minutes" &&
+    input.mode !== "daily_episodes" &&
+    input.mode !== "deadline"
+  ) {
+    fail("VALIDATION_FAILED", "mode 非法", { mode: input.mode });
   }
-  const runtimeInput = input as Record<string, unknown>;
-  for (const field of ["dailyMinutes", "deadline", "maxDailyMinutes"]) {
-    if (runtimeInput[field] !== undefined && runtimeInput[field] !== null) {
-      fail(
-        "UNSUPPORTED_MODE",
-        "当前切片只支持 daily_episodes 计划",
-        { field, supportedMode: "daily_episodes" },
-      );
-    }
+  if (
+    input.positionPolicy !== undefined &&
+    input.positionPolicy !== POSITION_POLICY
+  ) {
+    fail("VALIDATION_FAILED", "当前预览只支持 replan_full 位置策略", {
+      field: "positionPolicy",
+      value: input.positionPolicy,
+    });
   }
 }
 
@@ -402,37 +424,96 @@ function resolveParams(
   input: PlanPreviewInput | undefined,
   previewDate: string,
   activePlan: ActivePlanInfo | null,
-): DailyEpisodesParams {
-  return {
-    mode: "daily_episodes",
-    dailyMinutes: null,
-    dailyEpisodes:
-      input?.dailyEpisodes ??
-      activePlan?.dailyEpisodes ??
-      settings.defaultDailyEpisodes,
-    deadline: null,
-    maxDailyMinutes: null,
+): PlanParams {
+  const mode =
+    input?.mode !== undefined
+      ? input.mode
+      : (activePlan?.mode ?? "daily_episodes");
+  const common = {
+    mode,
     speed:
-      input?.speed ??
-      activePlan?.speed ??
-      settings.defaultSpeed,
+      input?.speed !== undefined
+        ? input.speed
+        : (activePlan?.speed ?? settings.defaultSpeed),
     noteFactor:
-      input?.noteFactor ??
-      activePlan?.noteFactor ??
-      settings.defaultNoteFactor,
-    startDate: input?.startDate ?? previewDate,
-    restWeekdays: [
-      ...(
-        input?.restWeekdays ??
-        activePlan?.restWeekdays ??
-        settings.defaultRestWeekdays
-      ),
-    ],
-    skipDates: [...(activePlan?.skipDates ?? [])],
+      input?.noteFactor !== undefined
+        ? input.noteFactor
+        : (activePlan?.noteFactor ?? settings.defaultNoteFactor),
+    startDate:
+      input?.startDate !== undefined ? input.startDate : previewDate,
+    restWeekdays:
+      input?.restWeekdays !== undefined
+        ? input.restWeekdays
+        : [...(activePlan?.restWeekdays ?? settings.defaultRestWeekdays)],
+    skipDates:
+      input?.skipDates !== undefined
+        ? input.skipDates
+        : [...(activePlan?.skipDates ?? [])],
   };
+
+  if (mode === "daily_minutes") {
+    const fallbackDailyMinutes =
+      activePlan?.mode === "daily_minutes"
+        ? activePlan.dailyMinutes
+        : null;
+    return {
+      ...common,
+      mode,
+      dailyMinutes:
+        input?.dailyMinutes !== undefined
+          ? input.dailyMinutes
+          : (fallbackDailyMinutes ?? settings.defaultDailyMinutes),
+      dailyEpisodes:
+        input?.dailyEpisodes !== undefined ? input.dailyEpisodes : null,
+      deadline: input?.deadline !== undefined ? input.deadline : null,
+      maxDailyMinutes:
+        input?.maxDailyMinutes !== undefined
+          ? input.maxDailyMinutes
+          : null,
+    } as PlanParams;
+  }
+
+  if (mode === "daily_episodes") {
+    const fallbackDailyEpisodes =
+      activePlan?.mode === "daily_episodes"
+        ? activePlan.dailyEpisodes
+        : null;
+    return {
+      ...common,
+      mode,
+      dailyMinutes: input?.dailyMinutes !== undefined ? input.dailyMinutes : null,
+      dailyEpisodes:
+        input?.dailyEpisodes !== undefined
+          ? input.dailyEpisodes
+          : (fallbackDailyEpisodes ?? settings.defaultDailyEpisodes),
+      deadline: input?.deadline !== undefined ? input.deadline : null,
+      maxDailyMinutes:
+        input?.maxDailyMinutes !== undefined
+          ? input.maxDailyMinutes
+          : null,
+    } as PlanParams;
+  }
+
+  const fallbackDeadline =
+    activePlan?.mode === "deadline" ? activePlan.deadline : null;
+  const fallbackMaxDailyMinutes =
+    activePlan?.mode === "deadline" ? activePlan.maxDailyMinutes : null;
+  return {
+    ...common,
+    mode: "deadline",
+    dailyMinutes: input?.dailyMinutes !== undefined ? input.dailyMinutes : null,
+    dailyEpisodes:
+      input?.dailyEpisodes !== undefined ? input.dailyEpisodes : null,
+    deadline:
+      input?.deadline !== undefined ? input.deadline : fallbackDeadline,
+    maxDailyMinutes:
+      input?.maxDailyMinutes !== undefined
+        ? input.maxDailyMinutes
+        : fallbackMaxDailyMinutes,
+  } as PlanParams;
 }
 
-function cloneParams(params: DailyEpisodesParams): DailyEpisodesParams {
+function cloneParams(params: PlanParams): PlanParams {
   return {
     ...params,
     restWeekdays: [...params.restWeekdays],
@@ -442,7 +523,7 @@ function cloneParams(params: DailyEpisodesParams): DailyEpisodesParams {
 
 function runPlanCourse(
   courseInput: CourseInput,
-  params: DailyEpisodesParams,
+  params: PlanParams,
   previewDate: string,
   longEpisodeMinutes: number,
 ): CorePlanPreview {
@@ -462,10 +543,38 @@ function runPlanCourse(
   }
 }
 
+function toPlanParamsDTO(
+  params: PlanParams,
+  preview: CorePlanPreview,
+): PlanParamsDTO {
+  let dailyEpisodes: number | null = null;
+  let deadline: string | null = null;
+  let maxDailyMinutes: number | null = null;
+  if (params.mode === "daily_episodes") {
+    dailyEpisodes = params.dailyEpisodes;
+  }
+  if (params.mode === "deadline") {
+    deadline = params.deadline;
+    maxDailyMinutes = params.maxDailyMinutes;
+  }
+  return {
+    mode: params.mode,
+    dailyMinutes: preview.effectiveDailyMinutes,
+    dailyEpisodes,
+    deadline,
+    maxDailyMinutes,
+    speed: params.speed,
+    noteFactor: params.noteFactor,
+    startDate: preview.effectiveStartDate,
+    restWeekdays: [...params.restWeekdays],
+    skipDates: [...params.skipDates],
+  };
+}
+
 function buildPreviewDTO(
   changeId: string,
   courseInput: CourseInput,
-  params: DailyEpisodesParams,
+  params: PlanParams,
   previewDate: string,
   preview: CorePlanPreview,
   meta: PreviewPlanMeta,
@@ -494,19 +603,25 @@ function buildPreviewDTO(
       return {
         episodeId: task.episodeId,
         index: episode.ordinal,
+        episodeIndex: episode.ordinal,
         title: episode.title ?? "",
+        episodeTitle: episode.title ?? "",
         startSec: task.startSec,
         endSec: task.endSec,
         plannedMinutes: task.plannedMinutes,
+        minutes: task.plannedMinutes,
+        overdue: task.overdue,
       };
     });
     return {
       date: day.date,
       totalMinutes: day.totalMinutes,
+      totalVideoSec: day.totalVideoSec,
       tasks,
     };
   });
 
+  const planParams = toPlanParamsDTO(params, preview);
   return {
     changeId,
     courseId: courseInput.id,
@@ -514,8 +629,19 @@ function buildPreviewDTO(
     isReplan: meta.isReplan,
     basePlanVersion: meta.basePlanVersion,
     planVersion: meta.planVersion,
-    mode: "daily_episodes",
-    dailyEpisodes: params.dailyEpisodes,
+    mode: preview.mode,
+    positionPolicy: POSITION_POLICY,
+    dailyMinutes: planParams.dailyMinutes,
+    dailyEpisodes: planParams.dailyEpisodes,
+    deadline: planParams.deadline,
+    maxDailyMinutes: planParams.maxDailyMinutes,
+    speed: planParams.speed,
+    noteFactor: planParams.noteFactor,
+    restWeekdays: planParams.restWeekdays,
+    skipDates: planParams.skipDates,
+    params: planParams,
+    effectiveDailyMinutes: preview.effectiveDailyMinutes,
+    requiredDailyMinutes: preview.requiredDailyMinutes,
     effectiveStartDate: preview.effectiveStartDate,
     finishDate: preview.finishDate,
     totalEpisodes: plannedEpisodeIds.size,
@@ -527,6 +653,18 @@ function buildPreviewDTO(
     feasible: preview.feasible,
     coverageOk: preview.coverageOk,
     days,
+    positionIssues: preview.positionIssues.map((issue) => ({ ...issue })),
+    splitDoneTasks: preview.splitDoneTasks.map((task) => ({
+      oldTaskId: task.oldTaskId,
+      episodeId: task.episodeId,
+      startSec: task.startSec,
+      endSec: task.endSec,
+      plannedMinutes: task.plannedMinutes,
+    })),
+    clippedTasks: preview.clippedTasks.map((task) => ({ ...task })),
+    blockedTasks: preview.blockedTasks.map((task) => ({ ...task })),
+    keepTaskIds: [...preview.keepTaskIds],
+    supersedeTaskIds: [...preview.supersedeTaskIds],
     warnings: plannerWarningsToDTO(preview.warnings),
   };
 }
@@ -547,6 +685,7 @@ function buildInputFingerprint(courseInput: CourseInput): string {
       durationSec: episode.durationSec,
       available: episode.available !== false,
       excludedFromPlan: episode.excludedFromPlan === true,
+      watchedCompletely: episode.watchedCompletely === true,
       positionSec: episode.positionSec ?? 0,
       positionUpdatedAt: episode.positionUpdatedAt ?? null,
       tasks: [...(episode.tasks ?? [])]
@@ -652,6 +791,19 @@ function insertPlanRow(
   planId: string,
   timestamp: string,
 ): void {
+  let dailyMinutes: number | null = null;
+  let dailyEpisodes: number | null = null;
+  let deadline: string | null = null;
+  let maxDailyMinutes: number | null = null;
+  if (token.params.mode === "daily_minutes") {
+    dailyMinutes = token.params.dailyMinutes;
+  } else if (token.params.mode === "daily_episodes") {
+    dailyEpisodes = token.params.dailyEpisodes;
+  } else {
+    dailyMinutes = preview.effectiveDailyMinutes;
+    deadline = token.params.deadline;
+    maxDailyMinutes = token.params.maxDailyMinutes;
+  }
   const result = driver
     .prepare(
       `INSERT INTO plans
@@ -665,10 +817,10 @@ function insertPlanRow(
       token.courseId,
       token.nextPlanVersion,
       token.params.mode,
-      null,
-      token.params.dailyEpisodes,
-      null,
-      null,
+      dailyMinutes,
+      dailyEpisodes,
+      deadline,
+      maxDailyMinutes,
       Math.round(token.params.speed * 1000),
       Math.round(token.params.noteFactor * 1000),
       JSON.stringify(token.params.restWeekdays),
@@ -868,7 +1020,7 @@ export function createPlansService(
     );
   }
 
-  function apply(changeId: string): PlanApplyDTO {
+  function apply(changeId: string, acceptOverdue?: boolean): PlanApplyDTO {
     if (typeof changeId !== "string" || changeId.trim() === "") {
       fail("PREVIEW_EXPIRED", "预览凭证缺失，请重新预览");
     }
@@ -881,6 +1033,11 @@ export function createPlansService(
         fail("PREVIEW_EXPIRED", "预览已超过 10 分钟，请重新预览");
       }
       fail("PREVIEW_EXPIRED", "预览凭证不存在、已使用或已失效");
+    }
+    if (acceptOverdue !== undefined && typeof acceptOverdue !== "boolean") {
+      fail("VALIDATION_FAILED", "acceptOverdue 必须是布尔值", {
+        field: "acceptOverdue",
+      });
     }
     const today = shanghaiToday(nowDate);
     if (today !== token.previewDate) {
@@ -926,6 +1083,27 @@ export function createPlansService(
         token.previewDate,
         token.longEpisodeMinutes,
       );
+      if (
+        recomputed.mode === "deadline" &&
+        !recomputed.feasible &&
+        acceptOverdue !== true
+      ) {
+        fail(
+          "DEADLINE_INFEASIBLE",
+          "当前目标无法达成，请确认接受超期任务后重新预览并应用",
+          {
+            deadline:
+              token.params.mode === "deadline"
+                ? token.params.deadline
+                : null,
+            maxDailyMinutes:
+              token.params.mode === "deadline"
+                ? token.params.maxDailyMinutes
+                : null,
+            requiredDailyMinutes: recomputed.requiredDailyMinutes,
+          },
+        );
+      }
       const mappings = validatedMappings(courseInput, recomputed);
       if (recomputed.finishDate === null) {
         fail("PLAN_CANNOT_PROGRESS", "计划没有生成任何任务");

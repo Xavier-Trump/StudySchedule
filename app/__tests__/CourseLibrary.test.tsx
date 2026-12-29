@@ -13,19 +13,13 @@ import type {
   CourseSummaryDTO,
 } from "../../backend/src/index.ts";
 import CourseLibrary from "../components/CourseLibrary.tsx";
+import { makeActivePlanSummary } from "../test/fixtures.ts";
 
 type LibraryCourse = CourseSummaryDTO & { originalTitle?: string };
 
-const ACTIVE_PLAN: ActivePlanSummaryDTO = {
-  id: "plan-a",
-  version: 1,
-  mode: "daily_episodes",
-  dailyEpisodes: 2,
-  startDate: "2026-12-02",
+const ACTIVE_PLAN: ActivePlanSummaryDTO = makeActivePlanSummary({
   finishDate: "2026-12-20",
-  restWeekdays: [7],
-  skipDates: [],
-};
+});
 
 function makeCourse(
   id: string,

@@ -24,15 +24,16 @@ test("迁移可重复执行，schema_migrations 只记录一次", () => {
     now: () => new Date("2026-12-01T00:00:00+08:00"),
   });
 
-  assert.deepEqual(first.appliedVersions, [1, 2]);
+  assert.deepEqual(first.appliedVersions, [1, 2, 3]);
   assert.deepEqual(second.appliedVersions, []);
-  assert.equal(first.currentVersion, 2);
-  assert.equal(second.currentVersion, 2);
+  assert.equal(first.currentVersion, 3);
+  assert.equal(second.currentVersion, 3);
 
   const rows = driver
     .prepare("SELECT version, applied_at FROM schema_migrations")
     .all<{ version: number; applied_at: string }>();
-  assert.equal(rows.length, 2);
+  assert.equal(rows.length, 3);
+  assert.equal(rows[2].version, 3);
   assert.equal(rows[0].version, 1);
   assert.equal(rows[0].applied_at, new Date(TIMESTAMP).toISOString());
   assert.equal(rows[1].version, 2);
@@ -56,6 +57,7 @@ test("迁移可重复执行，schema_migrations 只记录一次", () => {
     "watch_records",
     "settings",
     "schema_migrations",
+    "episode_baselines",
   ]) {
     assert.equal(tables.has(required), true, `missing table ${required}`);
   }

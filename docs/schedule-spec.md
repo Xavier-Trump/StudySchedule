@@ -4,6 +4,10 @@
 
 本文件是 v1 后端的规范性文档，优先级高于架构概览。产品边界以 `product-decisions.md` v1.6 为准；`backend-architecture.md` v0.11 描述结构，`api-contract.md` Draft v0.22 描述接口。若排期表述与已确认产品决策冲突，以 `product-decisions.md` 为准并回改本文件。
 
+## v0.3.0 实施约定
+
+批量已看可以有真实日期或无日期。后者在 episode_baselines 中按 episode_id 和 duration_sec 匹配，仅向规划输入提供 watchedCompletely，沿用 D7 的不可排优先规则。撤回和应用都需用户确认，不自动改写计划。
+
 ## 0. 一句话结论
 
 课程与集是事实，计划版本是不可变设计，任务（task）是唯一执行权威。常规排期动作不改变 `done`/`skipped` 任务；当前已交付 App 对误触“看完了”的修正路径是删除关联 task 历史记录：仅当关联任务当前仍为 `done` 时恢复 `pending` 并清空完成字段，否则只删除历史记录；未来 `reopen` 是独立契约，当前未由 backend/UI 实现。已完成集按 `scheduled_date` 占用当日 `dailyEpisodes` 额度，跳过不占。未完成的 pending 任务（包括过去日期）在重排时可被新计划接管。位置只表示续播点，不表示完成。整集已看只由用户手动补记的完整区间确认，重排时跳过；任务完成记录本身不等于整集基线。系统不保存 `plan_segments` 表，预览是临时对象。加餐与移动（调整日期）是 active `daily_episodes` 的显式日期例外，不改变每日基准；加餐由用户预览并确认后 apply，移动由用户长按选中并点“移到这里”直接触发，后端内部执行 `previewMove` + `apply` 完成校验与原子写入。

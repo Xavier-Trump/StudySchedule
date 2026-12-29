@@ -13,6 +13,7 @@ import type {
   CourseSummaryDTO,
   HiddenCourseSummaryDTO,
   PlanMode,
+  PlanParamsDTO,
   RestoreCourseResultDTO,
   Warning,
 } from "../types.ts";
@@ -64,7 +65,12 @@ interface ActivePlanRow {
   id: string;
   version: number;
   mode: string;
+  daily_minutes: number | null;
   daily_episodes: number | null;
+  deadline: string | null;
+  max_daily_minutes: number | null;
+  speed_milli: number;
+  note_milli: number;
   start_date: string;
   finish_date: string;
   rest_weekdays: string;
@@ -237,7 +243,12 @@ function loadActivePlan(
          p.id,
          p.version,
          p.mode,
+         p.daily_minutes,
          p.daily_episodes,
+         p.deadline,
+         p.max_daily_minutes,
+         p.speed_milli,
+         p.note_milli,
          p.start_date,
          p.rest_weekdays,
          p.skip_dates,
@@ -246,22 +257,51 @@ function loadActivePlan(
        LEFT JOIN tasks t ON t.plan_id = p.id
        WHERE p.course_id = ? AND p.status = 'active'
        GROUP BY
-         p.id, p.version, p.mode, p.daily_episodes, p.start_date,
+         p.id, p.version, p.mode, p.daily_minutes, p.daily_episodes,
+         p.deadline, p.max_daily_minutes, p.speed_milli, p.note_milli,
+         p.start_date,
          p.rest_weekdays, p.skip_dates
        LIMIT 1`,
     )
     .get<ActivePlanRow>(courseId);
   if (!row) return null;
+  const dailyMinutes =
+    row.daily_minutes === null ? null : Number(row.daily_minutes);
+  const dailyEpisodes =
+    row.daily_episodes === null ? null : Number(row.daily_episodes);
+  const maxDailyMinutes =
+    row.max_daily_minutes === null ? null : Number(row.max_daily_minutes);
+  const speed = Number(row.speed_milli) / 1000;
+  const noteFactor = Number(row.note_milli) / 1000;
+  const restWeekdays = parseSafeNumberArray(row.rest_weekdays);
+  const skipDates = parseSafeStringArray(row.skip_dates);
+  const params: PlanParamsDTO = {
+    mode: row.mode as PlanMode,
+    dailyMinutes,
+    dailyEpisodes,
+    deadline: row.deadline,
+    maxDailyMinutes,
+    speed,
+    noteFactor,
+    startDate: row.start_date,
+    restWeekdays: [...restWeekdays],
+    skipDates: [...skipDates],
+  };
   return {
     id: row.id,
     version: Number(row.version),
     mode: row.mode as PlanMode,
-    dailyEpisodes:
-      row.daily_episodes === null ? null : Number(row.daily_episodes),
+    dailyMinutes,
+    dailyEpisodes,
+    deadline: row.deadline,
+    maxDailyMinutes,
+    speed,
+    noteFactor,
     startDate: row.start_date,
     finishDate: row.finish_date,
-    restWeekdays: parseSafeNumberArray(row.rest_weekdays),
-    skipDates: parseSafeStringArray(row.skip_dates),
+    restWeekdays,
+    skipDates,
+    params,
   };
 }
 

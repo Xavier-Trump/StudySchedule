@@ -27,6 +27,7 @@ jest.mock("../components/ScheduleWorkbench.tsx", () => () => null);
 import App from "../App.tsx";
 import {
   TEST_TODAY,
+  makeActivePlanSummary,
   makeCatchUp,
   makeCourseDetail,
   makeCourseSummary,
@@ -38,16 +39,7 @@ import {
 
 test("完成任务时 App 会通过 hook 桥接丢弃未应用的计划预览", async () => {
   const task = makeTask("task-1");
-  const activePlan = {
-    id: "plan-a",
-    version: 1,
-    mode: "daily_episodes" as const,
-    dailyEpisodes: 2,
-    startDate: TEST_TODAY,
-    finishDate: "2026-12-10",
-    restWeekdays: [7],
-    skipDates: [],
-  };
+  const activePlan = makeActivePlanSummary();
   const course = makeCourseDetail("course-a", { activePlan });
   const day = {
     ...makeDayView(TEST_TODAY),

@@ -43,7 +43,23 @@ export function getDay(driver: SqliteDriver, date: string): DayView {
   assertDate(date);
 
   const rows = loadTaskRowsForDate(driver, date);
+  const nextPendingDate = rows.some((row) => row.status === "pending")
+    ? null
+    : driver.prepare(
+        `SELECT MIN(t.scheduled_date) AS nextDate FROM tasks t
+         JOIN courses c ON c.id = t.course_id
+         WHERE c.deleted_at IS NULL AND t.status = 'pending' AND t.scheduled_date > ?`,
+      ).get<{nextDate: string | null}>(date)?.nextDate;
+  const overdueCourseIds = driver.prepare(
+    `SELECT DISTINCT t.course_id FROM tasks t
+     JOIN courses c ON c.id = t.course_id
+     JOIN plans p ON p.id = t.plan_id
+     WHERE c.deleted_at IS NULL AND t.status = 'pending' AND t.scheduled_date < ?
+       AND p.mode <> 'daily_episodes' ORDER BY t.course_id`,
+  ).all<{ course_id: string }>(date).map((row) => row.course_id);
   return {
+    ...(overdueCourseIds.length ? { overdueCourseIds } : {}),
+    ...(nextPendingDate ? { nextPendingDate } : {}),
     date,
     tasks: rows.map(toTaskDTO),
     totals: totalsFor(rows),

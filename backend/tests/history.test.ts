@@ -121,7 +121,7 @@ test("快捷撤销只接受本次完成，跨日、改期和再次完成后旧�
   }
 });
 
-test("schema v1 -> v2 升级 backfill 已完成任务且重复迁移幂等", () => {
+test("schema v1 -> v3 升级 backfill 已完成任务且重复迁移幂等", () => {
   const driver = new NodeSqliteDriver();
   try {
     driver.exec(SCHEMA_MIGRATIONS_DDL);
@@ -156,8 +156,8 @@ test("schema v1 -> v2 升级 backfill 已完成任务且重复迁移幂等", () 
     const first = migrate(driver, {
       now: () => new Date("2026-12-01T00:00:00.000Z"),
     });
-    assert.deepEqual(first.appliedVersions, [2]);
-    assert.equal(first.currentVersion, 2);
+    assert.deepEqual(first.appliedVersions, [2, 3]);
+    assert.equal(first.currentVersion, 3);
 
     const rows = driver
       .prepare("SELECT * FROM watch_records ORDER BY id")
@@ -211,14 +211,14 @@ test("schema v1 -> v2 升级 backfill 已完成任务且重复迁移幂等", () 
 
     const second = migrate(driver);
     assert.deepEqual(second.appliedVersions, []);
-    assert.equal(second.currentVersion, 2);
+    assert.equal(second.currentVersion, 3);
     assert.equal(
       Number(
         driver
           .prepare("SELECT COUNT(*) AS count FROM schema_migrations")
           .get<{ count: number }>()?.count,
       ),
-      2,
+      3,
     );
     assert.equal(
       Number(

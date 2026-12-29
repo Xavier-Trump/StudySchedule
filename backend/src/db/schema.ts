@@ -1,4 +1,4 @@
-export const LATEST_SCHEMA_VERSION = 2;
+export const LATEST_SCHEMA_VERSION = 3;
 
 export const SCHEMA_MIGRATIONS_DDL = `
 CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -175,4 +175,11 @@ SELECT
   COALESCE(t.completed_at, t.updated_at)
 FROM tasks t
 WHERE t.status = 'done';
+`;
+
+export const SCHEMA_V3_SQL = `
+CREATE TABLE IF NOT EXISTS episode_baselines (
+  episode_id TEXT PRIMARY KEY REFERENCES episodes(id),
+  duration_sec INTEGER NOT NULL CHECK (duration_sec > 0)
+);
 `;

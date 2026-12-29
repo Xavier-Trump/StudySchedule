@@ -5,6 +5,7 @@ import {
   SCHEMA_MIGRATIONS_DDL,
   SCHEMA_V1_SQL,
   SCHEMA_V2_SQL,
+  SCHEMA_V3_SQL,
 } from "./schema.ts";
 
 export interface MigrationOptions {
@@ -24,6 +25,7 @@ interface Migration {
 const MIGRATIONS: readonly Migration[] = [
   { version: 1, sql: SCHEMA_V1_SQL },
   { version: 2, sql: SCHEMA_V2_SQL },
+  { version: 3, sql: SCHEMA_V3_SQL },
 ];
 
 export function configureSqliteConnection(driver: SqliteDriver): void {

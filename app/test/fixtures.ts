@@ -1,10 +1,12 @@
 import type {
+  ActivePlanSummaryDTO,
   BackendServices,
   CatchUpOverdueResultDTO,
   CourseDetailDTO,
   CourseSummaryDTO,
   DayView,
   PlanApplyDTO,
+  PlanParamsDTO,
   PlanPreviewDTO,
   Settings,
   TaskDTO,
@@ -30,6 +32,53 @@ export function makeSettings(
     reminderTime: "20:00",
     ...overrides,
   };
+}
+
+export function makePlanParams(
+  overrides: Partial<PlanParamsDTO> = {},
+): PlanParamsDTO {
+  return {
+    mode: "daily_episodes",
+    dailyMinutes: null,
+    dailyEpisodes: 2,
+    deadline: null,
+    maxDailyMinutes: null,
+    speed: 1,
+    noteFactor: 1,
+    startDate: TEST_TODAY,
+    restWeekdays: [7],
+    skipDates: [],
+    ...overrides,
+  };
+}
+
+export function makeActivePlanSummary(
+  overrides: Partial<ActivePlanSummaryDTO> = {},
+): ActivePlanSummaryDTO {
+  const defaults = makePlanParams();
+  const summary: ActivePlanSummaryDTO = {
+    id: "plan-a",
+    version: 1,
+    ...defaults,
+    finishDate: "2026-12-10",
+    params: makePlanParams(),
+    ...overrides,
+  };
+  if (overrides.params === undefined) {
+    summary.params = makePlanParams({
+      mode: summary.mode,
+      dailyMinutes: summary.dailyMinutes,
+      dailyEpisodes: summary.dailyEpisodes,
+      deadline: summary.deadline,
+      maxDailyMinutes: summary.maxDailyMinutes,
+      speed: summary.speed,
+      noteFactor: summary.noteFactor,
+      startDate: summary.startDate,
+      restWeekdays: [...summary.restWeekdays],
+      skipDates: [...summary.skipDates],
+    });
+  }
+  return summary;
 }
 
 export function makeDayView(
@@ -158,6 +207,7 @@ export function makeTask(
 export function makePlanPreview(
   overrides: Partial<PlanPreviewDTO> = {},
 ): PlanPreviewDTO {
+  const params = makePlanParams();
   return {
     changeId: "change-a",
     courseId: "course-a",
@@ -165,8 +215,19 @@ export function makePlanPreview(
     isReplan: false,
     basePlanVersion: null,
     planVersion: 1,
-    mode: "daily_episodes",
-    dailyEpisodes: 2,
+    mode: params.mode,
+    positionPolicy: "replan_full",
+    dailyMinutes: params.dailyMinutes,
+    dailyEpisodes: params.dailyEpisodes,
+    deadline: params.deadline,
+    maxDailyMinutes: params.maxDailyMinutes,
+    speed: params.speed,
+    noteFactor: params.noteFactor,
+    restWeekdays: [...params.restWeekdays],
+    skipDates: [...params.skipDates],
+    params,
+    effectiveDailyMinutes: null,
+    requiredDailyMinutes: null,
     effectiveStartDate: TEST_TODAY,
     finishDate: "2026-12-10",
     totalEpisodes: 4,
@@ -178,6 +239,12 @@ export function makePlanPreview(
     feasible: true,
     coverageOk: true,
     days: [],
+    positionIssues: [],
+    splitDoneTasks: [],
+    clippedTasks: [],
+    blockedTasks: [],
+    keepTaskIds: [],
+    supersedeTaskIds: [],
     warnings: [],
     ...overrides,
   };

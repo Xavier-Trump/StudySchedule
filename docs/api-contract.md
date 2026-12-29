@@ -6,6 +6,10 @@
 
 产品边界以 `product-decisions.md` v1.6 为准，排期语义以 `schedule-spec.md` v0.13 为准；本文件只定义边界。v1 客户端为 Expo（React Native）+ TypeScript，仅 Android；SQLite 使用 expo-sqlite，排期由共享 `planner-core` 实现；前端直接调用 TypeScript 后端服务，不通过本地 HTTP。iOS 不在本契约的交付范围。
 
+## v0.3.0 实施约定
+
+同进程 plans.preview 支持三模式，plans.apply(changeId, acceptOverdue?) 要求显式接受不可行的截止日。baselines 提供 preview、apply、list、cancel、withdraw。backup 提供 exportJson、counts、preview、apply、lastExport、markExport。JSON schemaVersion 3 包含 episodeBaselines，表内字段沿用 SQLite 列名。
+
 ## v0.2.3 交付补充
 
 同进程 preferences 提供 setAlias(id, alias 或 null)、setOrder(ids)、select(id)、last()。课程摘要 title 为显示名，存在别名时 originalTitle 保留原名，sortIndex 表示持久顺序。tasks.complete 仅新写入时额外返回 undo，含任务与记录 ID、各自版本和上海日期。tasks.undoCompletion(undo) 同事务检查身份与版本并复用历史删除。
@@ -836,7 +840,7 @@ v1 设置中没有登录态、Cookie 或账号凭据字段；前端不要把“�
 
 ### 4.5 计划
 
-当前 App 与后端只接通 `daily_episodes`。首次生成和重新排期均使用 §1.3 的 `backend.plans.preview`，用户确认后调用 `backend.plans.apply(preview.changeId)`。下列 §4.5、§4.6 的多模式请求、`expectedVersion` 和 `acceptOverdue` 字段描述目标 HTTP 契约。
+当前 App 与后端已接通三模式，超期确认通过 apply 的第二个布尔参数传递。首次生成和重新排期均使用 §1.3 的 `backend.plans.preview`，用户确认后调用 `backend.plans.apply(preview.changeId)`。下列 §4.5、§4.6 的多模式请求、`expectedVersion` 和 `acceptOverdue` 字段描述目标 HTTP 契约。
 
 `POST /courses/{id}/plan/preview`
 

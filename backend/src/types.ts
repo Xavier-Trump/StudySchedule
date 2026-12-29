@@ -124,6 +124,8 @@ export interface DayTotals {
 }
 
 export interface DayView {
+  nextPendingDate?: string | null;
+  overdueCourseIds?: string[];
   date: string;
   tasks: TaskDTO[];
   totals: DayTotals;
@@ -242,11 +244,17 @@ export interface ActivePlanSummaryDTO {
   id: string;
   version: number;
   mode: PlanMode;
+  dailyMinutes: number | null;
   dailyEpisodes: number | null;
+  deadline: string | null;
+  maxDailyMinutes: number | null;
+  speed: number;
+  noteFactor: number;
   startDate: string;
   finishDate: string;
   restWeekdays: number[];
   skipDates: string[];
+  params: PlanParamsDTO;
 }
 
 export interface CourseSummaryDTO {
@@ -313,16 +321,68 @@ export interface RestoreCourseResultDTO {
 export interface PlanPreviewTaskDTO {
   episodeId: string;
   index: number;
+  episodeIndex: number;
   title: string;
+  episodeTitle: string;
   startSec: number;
   endSec: number;
   plannedMinutes: number;
+  minutes: number;
+  overdue: boolean;
 }
 
 export interface PlanPreviewDayDTO {
   date: string;
   totalMinutes: number;
+  totalVideoSec: number;
   tasks: PlanPreviewTaskDTO[];
+}
+
+export interface PlanParamsDTO {
+  mode: PlanMode;
+  dailyMinutes: number | null;
+  dailyEpisodes: number | null;
+  deadline: string | null;
+  maxDailyMinutes: number | null;
+  speed: number;
+  noteFactor: number;
+  startDate: string;
+  restWeekdays: number[];
+  skipDates: string[];
+}
+
+export interface PlanPositionIssueDTO {
+  taskId: string;
+  episodeId: string;
+  startSec: number;
+  endSec: number;
+  positionSec: number;
+  kind: "PARTIAL" | "FULLY_PASSED";
+}
+
+export interface PlanSplitDoneTaskDTO {
+  oldTaskId: string;
+  episodeId: string;
+  startSec: number;
+  endSec: number;
+  plannedMinutes: number;
+}
+
+export interface PlanClippedTaskDTO {
+  taskId: string;
+  episodeId: string;
+  oldStartSec: number;
+  oldEndSec: number;
+  newStartSec: number;
+  newEndSec: number;
+}
+
+export interface PlanBlockedTaskDTO {
+  taskId: string;
+  episodeId: string;
+  reason: BlockedReason;
+  startSec: number;
+  endSec: number;
 }
 
 export interface PlanPreviewDTO {
@@ -332,8 +392,19 @@ export interface PlanPreviewDTO {
   isReplan: boolean;
   basePlanVersion: number | null;
   planVersion: number;
-  mode: "daily_episodes";
-  dailyEpisodes: number;
+  mode: PlanMode;
+  positionPolicy: "replan_full";
+  dailyMinutes: number | null;
+  dailyEpisodes: number | null;
+  deadline: string | null;
+  maxDailyMinutes: number | null;
+  speed: number;
+  noteFactor: number;
+  restWeekdays: number[];
+  skipDates: string[];
+  params: PlanParamsDTO;
+  effectiveDailyMinutes: number | null;
+  requiredDailyMinutes: number | null;
   effectiveStartDate: string;
   finishDate: string;
   totalEpisodes: number;
@@ -345,6 +416,12 @@ export interface PlanPreviewDTO {
   feasible: boolean;
   coverageOk: boolean;
   days: PlanPreviewDayDTO[];
+  positionIssues: PlanPositionIssueDTO[];
+  splitDoneTasks: PlanSplitDoneTaskDTO[];
+  clippedTasks: PlanClippedTaskDTO[];
+  blockedTasks: PlanBlockedTaskDTO[];
+  keepTaskIds: string[];
+  supersedeTaskIds: string[];
   warnings: Warning[];
 }
 

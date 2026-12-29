@@ -4,6 +4,10 @@
 
 取代 v0.1（口头方案）。本版按架构评审意见与 2026-11-25 至 12-02 已确认的产品决策修订。产品边界以 `product-decisions.md` v1.6 为准，排期细节以 `schedule-spec.md` v0.13 为准，接口细节以 `api-contract.md` Draft v0.22 为准；数据获取与本地数据边界见 `compliance.md` v0.6，前端按钮与接口映射见 `frontend-handoff.md` v0.12。
 
+## v0.3.0 实施约定
+
+本地 SQLite schema v3 增加 episode_baselines，保留旧库数据。恢复在独立的内存 SQLite 库按现役 DDL 校验，确认时核验本机快照指纹，再由单个同步事务原子替换业务数据，保留迁移表。失败由 SQLite 事务日志回滚。恢复成功后重建所有预览服务。
+
 ## 1. 总体结论
 
 - 采用**本地优先的模块化单体**。v1 使用 **Expo（React Native）+ TypeScript**，后端是同一应用、同一 JS 运行时中的 TypeScript 模块，由前端直接 `import` 调用；不引入独立后端进程或 HTTP 服务。

@@ -105,6 +105,7 @@ class ExpoSqliteStatement implements SqliteStatement {
 export class ExpoSqliteDriver implements SqliteDriver {
   readonly #database: ExpoSQLiteDatabaseLike;
   #closed = false;
+  #transactionDepth = 0;
 
   constructor(database: ExpoSQLiteDatabaseLike) {
     this.#database = database;
@@ -125,11 +126,29 @@ export class ExpoSqliteDriver implements SqliteDriver {
   transaction<T>(work: () => T): T {
     this.#assertOpen();
 
-    let result!: T;
-    this.#database.withTransactionSync(() => {
-      result = work();
-    });
-    return result;
+    const depth = this.#transactionDepth++;
+    try {
+      if (depth === 0) {
+        let result!: T;
+        this.#database.withTransactionSync(() => {
+          result = work();
+        });
+        return result;
+      }
+      const name = `study_nested_${depth}`;
+      this.exec(`SAVEPOINT ${name}`);
+      try {
+        const result = work();
+        this.exec(`RELEASE SAVEPOINT ${name}`);
+        return result;
+      } catch (error) {
+        this.exec(`ROLLBACK TO SAVEPOINT ${name}`);
+        this.exec(`RELEASE SAVEPOINT ${name}`);
+        throw error;
+      }
+    } finally {
+      this.#transactionDepth--;
+    }
   }
 
   close(): void {
