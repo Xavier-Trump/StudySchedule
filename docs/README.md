@@ -11,13 +11,14 @@
 
 | 文档 | 作用 | 状态 |
 |---|---|---|
+| [v0.2.3 至 v0.5.0 产品需求文档](prd-v0.5.0.md) | 四个版本的用户路径、功能范围、验收样例与依赖 | 规划稿 1.0，基线 v0.2.2 |
 | [product-decisions.md](product-decisions.md) | D1–D8 产品决策、硬约束与不做项 | v1.6，已确认，产品边界最高优先级 |
 | [schedule-spec.md](schedule-spec.md) | 计划生成、重排、历史冻结、移动、加餐、自动顺延和统计口径 | v0.13，规范性规约，评审候选 |
 | [api-contract.md](api-contract.md) | 同进程服务的逻辑 DTO、错误、幂等和并发契约 | Draft v0.22，未冻结 |
 | [backend-architecture.md](backend-architecture.md) | 模块边界、SQLite、服务分层、迁移与测试策略 | v0.11 |
 | [frontend-handoff.md](frontend-handoff.md) | 页面按钮、动作、状态、testID 与逻辑接口映射 | v0.12，含当前实现差异 |
 | [compliance.md](compliance.md) | 哔哩哔哩数据获取、本地个人数据与发布边界 | v0.6，不构成法律意见 |
-| [requirements-backlog.md](requirements-backlog.md) | 尚未升格为正式决策的需求与验收口径 | v0.4，持续更新 |
+| [requirements-backlog.md](requirements-backlog.md) | v0.2.3 开发清单、测试入口和后续待决策事项 | v0.5，持续更新 |
 
 ## 建议阅读顺序
 
@@ -27,11 +28,11 @@
 4. 涉及 DTO、错误或并发时，看 [API 契约](api-contract.md)。
 5. 做界面或联调时，看 [前端对接清单](frontend-handoff.md)。
 6. 需要理解代码分层、SQLite 和事务边界时，看 [后端架构](backend-architecture.md)。
-7. 计划新增功能时，先检查 [需求待办](requirements-backlog.md)，必要时先补产品决策和规约。
+7. 开发新版本时，按 [PRD](prd-v0.5.0.md) 的编号定位用户目标和验收条件，再查[开发清单](requirements-backlog.md)的前置条件。
 
 若文档之间冲突，优先级为：`product-decisions.md` → `schedule-spec.md` →
 `api-contract.md` → `frontend-handoff.md` / `backend-architecture.md` →
-`requirements-backlog.md`。实现与契约不一致时，不得用实现反推为已确认语义；应记录
+`prd-v0.5.0.md` → `requirements-backlog.md`。实现与契约不一致时，不得用实现反推为已确认语义；应记录
 差异并决定是修实现还是正式修订文档。
 
 ## 当前实现边界

@@ -330,6 +330,7 @@ M1 不实现：
 | `backend-architecture.md` | v0.11 |
 | `frontend-handoff.md` | v0.12 |
 | `compliance.md` | v0.6 |
-| `requirements-backlog.md` | v0.4 |
+| [产品需求文档](prd-v0.5.0.md) | 规划稿 1.0，目标版本 v0.2.3 至 v0.5.0 |
+| `requirements-backlog.md` | v0.5 |
 
-未进入正式决策的新需求记录在 `requirements-backlog.md`；当前包含 R1 后续待确认项（部分位置、批量补记与整集基线是否计入完成率）和 R2（多课程课程库/选择）。观看用时口径已由 D8 固定。
+未进入正式决策的新需求及实现前的取舍记录在[开发清单](requirements-backlog.md)。PRD 中的待决策项按 §12 处理。观看用时口径已由 D8 固定。

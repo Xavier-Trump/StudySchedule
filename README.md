@@ -120,6 +120,8 @@ Set-Location android
 
 ## 文档
 
+后续版本见 [v0.2.3 至 v0.5.0 产品需求文档](docs/prd-v0.5.0.md)。首批任务、代码入口与验收命令见 [开发清单](docs/requirements-backlog.md)。
+
 文档索引见 [docs/README.md](docs/README.md)。产品边界以
 [产品决策](docs/product-decisions.md) 为准，排期语义以
 [排期规约](docs/schedule-spec.md) 为准，接口以
