@@ -89,6 +89,7 @@ async function readWorkspaceWithSession(
   const courseSummaries = await session.backend.courses.list();
   const hiddenCourses = await session.backend.courses.listHidden();
 
+  preferredCourseId ??= session.backend.preferences?.last() ?? null;
   const preferred = preferredCourseId
     ? courseSummaries.find((summary) => summary.id === preferredCourseId)
     : undefined;
@@ -186,6 +187,8 @@ export function mergeCourseSummaries(
   previous: CourseSummaryDTO[],
   next: CourseSummaryDTO[],
 ): CourseSummaryDTO[] {
+  // Saved positions take precedence over the in-session fallback.
+  if (next.every((course) => course.sortIndex !== undefined)) return next;
   const nextById = new Map(next.map((course) => [course.id, course]));
   const merged: CourseSummaryDTO[] = [];
   const seen = new Set<string>();

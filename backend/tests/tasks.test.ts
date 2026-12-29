@@ -503,7 +503,10 @@ test("complete 乐观锁更新、幂等返回且不改 episode_progress", () => 
     assert.equal(row?.updated_at, TIMESTAMP);
 
     const repeated = backend.tasks.complete("t1", 1);
-    assert.deepEqual(repeated, done);
+    const { undo, ...persisted } = done;
+    assert.ok(undo);
+    assert.equal(repeated.undo, undefined);
+    assert.deepEqual(repeated, persisted);
     assert.equal(backend.day.get(DATE).tasks[0].status, "done");
 
     const progress = driver

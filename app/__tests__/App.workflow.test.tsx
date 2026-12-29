@@ -104,6 +104,7 @@ test("完成任务时 App 会通过 hook 桥接丢弃未应用的计划预览", 
   const user = userEvent.setup();
 
   await render(<App />);
+  expect(screen.getByText("移到队尾")).toBeOnTheScreen();
   await user.press(screen.getByTestId("plan-preview-button"));
   await waitFor(() => {
     expect(screen.getByTestId("replan-preview-summary")).toBeOnTheScreen();

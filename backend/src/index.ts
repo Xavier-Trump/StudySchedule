@@ -1,3 +1,6 @@
+import { createPreferencesService } from "./services/preferences.ts";
+import type { UndoReceipt } from "./services/tasks.ts";
+import { undoCompletion } from "./services/history.ts";
 import type { SqliteDriver } from "./db/driver.ts";
 import { getCalendar } from "./services/calendar.ts";
 import {
@@ -193,6 +196,7 @@ export interface BackendOptions {
 }
 
 export interface BackendServices {
+  preferences: ReturnType<typeof createPreferencesService>;
   settings: {
     get(): ReturnType<typeof getSettings>;
     update(patch: SettingsPatch): ReturnType<typeof getSettings>;
@@ -296,6 +300,7 @@ export interface BackendServices {
     ): ReturnType<ScheduleService["apply"]>;
   };
   tasks: {
+    undoCompletion(receipt: UndoReceipt): void;
     catchUpOverdue(): ReturnType<typeof catchUpOverdue>;
     complete(
       taskId: string,
@@ -318,7 +323,7 @@ export interface BackendServices {
 }
 
 /**
- * Binds the read-only services to an injected SQLite port. The caller owns
+ * Binds the services to an injected SQLite port. The caller owns
  * opening, migrating, and closing the database.
  */
 export function createBackend(
@@ -353,6 +358,7 @@ export function createBackend(
   const courses = createCoursesService(driver, now);
 
   return {
+    preferences: createPreferencesService(driver),
     settings: {
       get: () => getSettings(driver),
       update: (patch) => updateSettings(driver, patch),
@@ -429,6 +435,7 @@ export function createBackend(
         schedule.apply(changeId, expectedCourseVersion),
     },
     tasks: {
+      undoCompletion: (receipt) => undoCompletion(driver, receipt, now),
       catchUpOverdue: () => catchUpOverdue(driver, now),
       complete: (taskId, expectedVersion) =>
         completeTask(driver, taskId, expectedVersion, now),

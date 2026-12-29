@@ -11,7 +11,20 @@ import {
   MAX_UPSTREAM_RESPONSE_BYTES,
   normalizeVideoViewPayload,
 } from "../src/services/bilibili.ts";
-import { createTestDb } from "./helpers.ts";
+import {
+  COURSE_PREFERENCE_KEYS,
+  createPreferencesService,
+} from "../src/services/preferences.ts";
+import { getCourse, listCourses } from "../src/services/courses.ts";
+import { getStats } from "../src/services/stats.ts";
+import {
+  DATE,
+  createTestDb,
+  insertCourse,
+  insertEpisode,
+  insertPlan,
+  insertTask,
+} from "./helpers.ts";
 
 const BVID = "BV19E411D78Q";
 const NOW = new Date("2026-11-25T04:00:00.000Z");
@@ -974,6 +987,341 @@ test("失效、非视频、非法 BV 号与同页重复 bvid 均显式告警", a
         (warning) => warning.code === "SOURCE_DUPLICATE_EPISODE",
       ),
       true,
+    );
+  } finally {
+    driver.close();
+  }
+});
+
+test("课程偏好：别名去空白、允许重名并传播到列表、详情、任务和统计", () => {
+  const driver = createTestDb();
+  insertCourse(driver, "alias_course", { title: "远端原标题" });
+  insertCourse(driver, "alias_other", { title: "另一门课" });
+  insertEpisode(driver, "alias_episode", "alias_course", {
+    title: "第一集",
+    durationSec: 600,
+  });
+  insertPlan(driver, "alias_plan", "alias_course", {
+    mode: "daily_episodes",
+    dailyEpisodes: 1,
+  });
+  insertTask(
+    driver,
+    "alias_task",
+    "alias_course",
+    "alias_plan",
+    "alias_episode",
+    0,
+    600,
+  );
+  const backend = createBackend(driver, { now: () => new Date(NOW) });
+  const preferences = createPreferencesService(driver);
+
+  try {
+    const before = driver
+      .prepare(
+        "SELECT title,version,updated_at,plan_stale FROM courses WHERE id = ?",
+      )
+      .get<{
+        title: string;
+        version: number;
+        updated_at: string;
+        plan_stale: number;
+      }>("alias_course");
+
+    preferences.setAlias("alias_course", "  我的课程  ");
+    preferences.setAlias("alias_other", "我的课程");
+
+    const summaries = backend.courses.list();
+    assert.deepEqual(
+      summaries.map((course) => [
+        course.id,
+        course.title,
+        course.originalTitle,
+        course.sortIndex,
+      ]),
+      [
+        ["alias_course", "我的课程", "远端原标题", 0],
+        ["alias_other", "我的课程", "另一门课", 1],
+      ],
+    );
+    assert.equal(backend.courses.get("alias_course")?.title, "我的课程");
+    assert.equal(
+      backend.courses.get("alias_course")?.originalTitle,
+      "远端原标题",
+    );
+    assert.equal(backend.day.get(DATE).tasks[0].courseTitle, "我的课程");
+    assert.equal(
+      backend.stats.get().courses.find(
+        (course) => course.courseId === "alias_course",
+      )?.title,
+      "我的课程",
+    );
+
+    const after = driver
+      .prepare(
+        "SELECT title,version,updated_at,plan_stale FROM courses WHERE id = ?",
+      )
+      .get<{
+        title: string;
+        version: number;
+        updated_at: string;
+        plan_stale: number;
+      }>("alias_course");
+    assert.deepEqual(after, before);
+    assert.equal(after?.title, "远端原标题");
+    assert.equal(after?.plan_stale, 0);
+
+    const rawAliases = driver
+      .prepare("SELECT value FROM settings WHERE key = ?")
+      .get<{ value: string }>(COURSE_PREFERENCE_KEYS.aliases);
+    assert.deepEqual(JSON.parse(rawAliases?.value ?? "null"), {
+      alias_course: "我的课程",
+      alias_other: "我的课程",
+    });
+
+    assert.throws(
+      () => preferences.setAlias("alias_course", "   "),
+      (error: unknown) =>
+        error instanceof BackendError && error.code === "VALIDATION_FAILED",
+    );
+    assert.throws(
+      () => preferences.setAlias("alias_course", "x".repeat(201)),
+      (error: unknown) =>
+        error instanceof BackendError && error.code === "VALIDATION_FAILED",
+    );
+    assert.throws(
+      () => preferences.setAlias("missing_course", "别名"),
+      (error: unknown) =>
+        error instanceof BackendError && error.code === "COURSE_NOT_FOUND",
+    );
+    assert.equal(backend.courses.list()[0].title, "我的课程");
+
+    preferences.setAlias("alias_course", null);
+    const restored = backend.courses.list()[0];
+    assert.equal(restored.title, "远端原标题");
+    assert.equal("originalTitle" in restored, false);
+  } finally {
+    driver.close();
+  }
+});
+
+test("课程偏好：远端刷新更新 originalTitle 时保留别名", async () => {
+  const courseId = `c_video_${BVID}`;
+  const driver = createTestDb();
+  insertCourse(driver, courseId, {
+    title: "刷新前原名",
+    sourceType: "video",
+    sourceId: BVID,
+    sourceUrl: `https://www.bilibili.com/video/${BVID}`,
+  });
+  insertEpisode(driver, "refresh_alias_episode", courseId, {
+    videoKey: `${BVID}:1`,
+    bvid: BVID,
+    page: 1,
+    durationSec: 60,
+  });
+  const backend = createBackend(driver, {
+    fetch: async () => jsonResponse(apiPayload()),
+    now: () => new Date(NOW),
+  });
+  const preferences = createPreferencesService(driver);
+
+  try {
+    preferences.setAlias(courseId, "本地别名");
+    const preview = await backend.courses.refreshPreview(courseId, 1);
+    backend.courses.refreshApply(preview.changeId, 1);
+
+    const refreshed = backend.courses.get(courseId);
+    assert.equal(refreshed?.title, "本地别名");
+    assert.equal(refreshed?.originalTitle, "王道计算机考研 计算机网络");
+    assert.equal(
+      (
+        driver
+          .prepare("SELECT title FROM courses WHERE id = ?")
+          .get<{ title: string }>(courseId) ?? { title: "" }
+      ).title,
+      "王道计算机考研 计算机网络",
+    );
+  } finally {
+    driver.close();
+  }
+});
+
+test("课程偏好：首次固化原列表顺序，隐藏保留槽位且新导入追加", async () => {
+  const driver = createTestDb();
+  insertCourse(driver, "order_a", { title: "A" });
+  insertCourse(driver, "order_b", { title: "B" });
+  insertCourse(driver, "order_c", { title: "C" });
+  driver
+    .prepare("UPDATE courses SET updated_at = ? WHERE id = ?")
+    .run("2026-11-20T00:00:00.000Z", "order_a");
+  driver
+    .prepare("UPDATE courses SET updated_at = ? WHERE id = ?")
+    .run("2026-11-22T00:00:00.000Z", "order_b");
+  driver
+    .prepare("UPDATE courses SET updated_at = ? WHERE id = ?")
+    .run("2026-11-21T00:00:00.000Z", "order_c");
+
+  const backend = createBackend(driver, {
+    fetch: async () => jsonResponse(apiPayload()),
+    now: () => new Date(NOW),
+  });
+  const preferences = createPreferencesService(driver);
+
+  try {
+    assert.deepEqual(
+      backend.courses.list().map((course) => [course.id, course.sortIndex]),
+      [
+        ["order_b", 0],
+        ["order_c", 1],
+        ["order_a", 2],
+      ],
+    );
+
+    preferences.setOrder(["order_a", "order_b", "order_c"]);
+    assert.deepEqual(
+      backend.courses.list().map((course) => course.id),
+      ["order_a", "order_b", "order_c"],
+    );
+    assert.equal(backend.courses.get("order_b")?.sortIndex, 1);
+
+    backend.courses.remove("order_b", 1);
+    assert.deepEqual(
+      backend.courses.list().map((course) => [course.id, course.sortIndex]),
+      [
+        ["order_a", 0],
+        ["order_c", 2],
+      ],
+    );
+    assert.equal(backend.courses.listHidden()[0]?.sortIndex, 1);
+
+    preferences.setOrder(["order_c", "order_a"]);
+    assert.deepEqual(
+      backend.courses.list().map((course) => course.id),
+      ["order_c", "order_a"],
+    );
+    backend.courses.restore("order_b", 2);
+    assert.deepEqual(
+      backend.courses.list().map((course) => course.id),
+      ["order_c", "order_b", "order_a"],
+    );
+
+    const beforeFailure = driver
+      .prepare("SELECT value FROM settings WHERE key = ?")
+      .get<{ value: string }>(COURSE_PREFERENCE_KEYS.order)?.value;
+    assert.throws(
+      () => preferences.setOrder(["order_a", "order_a"]),
+      (error: unknown) =>
+        error instanceof BackendError && error.code === "VALIDATION_FAILED",
+    );
+    assert.throws(
+      () => preferences.setOrder(["order_a", "not_a_course"]),
+      (error: unknown) =>
+        error instanceof BackendError && error.code === "VALIDATION_FAILED",
+    );
+    assert.equal(
+      driver
+        .prepare("SELECT value FROM settings WHERE key = ?")
+        .get<{ value: string }>(COURSE_PREFERENCE_KEYS.order)?.value,
+      beforeFailure,
+    );
+
+    driver
+      .prepare("UPDATE courses SET updated_at = ? WHERE id = ?")
+      .run("2030-01-01T00:00:00.000Z", "order_a");
+    assert.deepEqual(
+      backend.courses.list().map((course) => course.id),
+      ["order_c", "order_b", "order_a"],
+    );
+
+    preferences.setOrder(["order_b", "order_a", "order_c"]);
+    assert.deepEqual(
+      backend.courses.list().map((course) => course.id),
+      ["order_b", "order_a", "order_c"],
+    );
+
+    const created = await backend.courses.importVideo({
+      url: `https://www.bilibili.com/video/${BVID}`,
+    });
+    assert.equal(created.sortIndex, 3);
+    assert.deepEqual(
+      backend.courses.list().map((course) => course.id),
+      ["order_b", "order_a", "order_c", `c_video_${BVID}`],
+    );
+  } finally {
+    driver.close();
+  }
+});
+
+test("课程偏好：last 仅记录可见课程，重启保留且无效选择可恢复", () => {
+  const driver = createTestDb();
+  insertCourse(driver, "last_a", { title: "A" });
+  insertCourse(driver, "last_b", { title: "B" });
+  const backend = createBackend(driver, { now: () => new Date(NOW) });
+  const preferences = createPreferencesService(driver);
+
+  try {
+    assert.equal(preferences.last(), null);
+    assert.throws(
+      () => preferences.select("missing"),
+      (error: unknown) =>
+        error instanceof BackendError && error.code === "COURSE_NOT_FOUND",
+    );
+    assert.equal(preferences.last(), null);
+
+    preferences.select("last_a");
+    assert.equal(preferences.last(), "last_a");
+    assert.throws(
+      () => preferences.select("missing"),
+      (error: unknown) =>
+        error instanceof BackendError && error.code === "COURSE_NOT_FOUND",
+    );
+    assert.equal(preferences.last(), "last_a");
+
+    backend.courses.remove("last_a", 1);
+    assert.equal(preferences.last(), null);
+    assert.throws(
+      () => preferences.select("last_a"),
+      (error: unknown) =>
+        error instanceof BackendError && error.code === "COURSE_NOT_FOUND",
+    );
+    preferences.select("last_b");
+    assert.equal(createPreferencesService(driver).last(), "last_b");
+
+    backend.courses.restore("last_a", 2);
+    assert.equal(preferences.last(), "last_b");
+    assert.equal(
+      driver
+        .prepare("SELECT value FROM settings WHERE key = ?")
+        .get<{ value: string }>(COURSE_PREFERENCE_KEYS.lastCourseId)?.value,
+      JSON.stringify("last_b"),
+    );
+  } finally {
+    driver.close();
+  }
+});
+
+test("课程偏好：普通 get/list 只读查询不写 settings", () => {
+  const driver = createTestDb();
+  insertCourse(driver, "readonly_course", { title: "只读课程" });
+
+  try {
+    const before = driver
+      .prepare("SELECT key, value FROM settings ORDER BY key")
+      .all<{ key: string; value: string }>();
+
+    assert.equal(listCourses(driver)[0]?.title, "只读课程");
+    assert.equal(getCourse(driver, "readonly_course")?.title, "只读课程");
+    assert.equal(
+      getStats(driver, DATE).courses[0]?.title,
+      "只读课程",
+    );
+    assert.deepEqual(
+      driver
+        .prepare("SELECT key, value FROM settings ORDER BY key")
+        .all<{ key: string; value: string }>(),
+      before,
     );
   } finally {
     driver.close();

@@ -5,6 +5,7 @@ import type {
   TaskDTO,
   TaskStatus,
 } from "../types.ts";
+import { getCourseAliases } from "./preferences.ts";
 
 export interface TaskRow {
   id: string;
@@ -89,23 +90,37 @@ WHERE c.deleted_at IS NULL
 ORDER BY t.course_id, e.ordinal, t.start_sec, t.id
 `;
 
+function withCourseAliases(
+  driver: SqliteDriver,
+  rows: TaskRow[],
+): TaskRow[] {
+  const aliases = getCourseAliases(driver);
+  if (aliases.size === 0) return rows;
+  return rows.map((row) => {
+    const alias = aliases.get(row.course_id);
+    return alias === undefined ? row : { ...row, course_title: alias };
+  });
+}
+
 export function loadTaskRowsInRange(
   driver: SqliteDriver,
   from: string,
   to: string,
 ): TaskRow[] {
-  return driver
+  const rows = driver
     .prepare(`${TASK_SELECT_FROM}${TASK_RANGE_WHERE}`)
     .all<TaskRow>(from, to);
+  return withCourseAliases(driver, rows);
 }
 
 export function loadTaskRowById(
   driver: SqliteDriver,
   taskId: string,
 ): TaskRow | undefined {
-  return driver
+  const row = driver
     .prepare(`${TASK_SELECT_FROM} WHERE t.id = ?`)
     .get<TaskRow>(taskId);
+  return row === undefined ? undefined : withCourseAliases(driver, [row])[0];
 }
 
 export function loadTaskRowsForDate(

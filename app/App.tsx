@@ -27,7 +27,7 @@ import {
   type TaskDTO,
   type Warning,
 } from "../backend/src/index.ts";
-import CourseActions from "./components/CourseActions.tsx";
+import CourseLibrary from "./components/CourseLibrary.tsx";
 import CoursePager from "./components/CoursePager.tsx";
 import FavoriteImporter from "./components/FavoriteImporter.tsx";
 import HistoryCalendar from "./components/HistoryCalendar.tsx";
@@ -329,6 +329,23 @@ export default function App() {
     restoreSequenceGap,
   } = todayTasks;
 
+  const [preferenceFailure, setPreferenceFailure] = useState<string | null>(null);
+  const selectedId = workspace?.course?.id;
+  const preferences = workspace?.session.backend.preferences;
+  function rememberCourse() {
+    setPreferenceFailure(null);
+    if (!selectedId || !preferences) return;
+    try {
+      preferences.select(selectedId);
+    } catch {
+      setPreferenceFailure("已切换课程，但未能保存下次启动时的选择。");
+    }
+  }
+  useEffect(rememberCourse, [preferences, selectedId]);
+  useEffect(() => {
+    if (screen !== "study") todayTasks.dismissUndo();
+  }, [screen]);
+
   const activePlan = workspace?.course?.activePlan ?? null;
   const isBusy = busyKey !== null;
   const courseTasks = workspace?.course
@@ -431,6 +448,7 @@ export default function App() {
   }
 
   async function handleWorkspaceChanged(): Promise<void> {
+    todayTasks.dismissUndo();
     const next = await refreshWorkspace();
     if (
       screen === "calendar" &&
@@ -572,6 +590,15 @@ export default function App() {
           </Text>
         </View>
 
+        {preferenceFailure ? (
+          <View style={styles.infoBox}>
+            <Text style={styles.infoBoxText}>{preferenceFailure}</Text>
+            <ActionButton label="重试保存" onPress={rememberCourse} testID="remember-retry" />
+          </View>
+        ) : null}
+        {busyKey?.startsWith("course-switch:") ? (
+          <Text accessibilityLiveRegion="polite" style={styles.bodyText}>正在切换课程…</Text>
+        ) : null}
         {boot.kind === "loading" ? (
           <View style={styles.card}>
             <View style={styles.loadingRow}>
@@ -611,95 +638,14 @@ export default function App() {
                 </Text>
               </View>
             ) : null}
-            <View style={styles.card} testID="course-library">
-              <View style={styles.libraryHeading}>
-                <View style={styles.libraryHeadingText}>
-                  <Text style={styles.cardTitle}>我的课程</Text>
-                  <Text style={styles.cardSubtitle}>
-                    一门课一页。点任意课程回到学习页继续安排。
-                  </Text>
-                </View>
-                <View style={styles.libraryCountPill}>
-                  <Text style={styles.libraryCountText}>
-                    {(workspace?.courses ?? []).length} 门
-                  </Text>
-                </View>
-              </View>
-
-              {(workspace?.courses ?? []).length === 0 ? (
-                <Text style={styles.emptyText}>
-                  {(workspace?.hiddenCourses ?? []).length > 0
-                    ? "当前没有显示中的课程。可在下方“已隐藏课程”中恢复。"
-                    : "还没有课程。先在下方粘贴 B 站链接并导入第一门课。"}
-                </Text>
-              ) : (
-                (workspace?.courses ?? []).map((course, index) => {
-                  const isCurrent = course.id === workspace?.course?.id;
-                  return (
-                    <View
-                      key={course.id}
-                      style={[
-                        styles.libraryItem,
-                        isCurrent && styles.libraryItemActive,
-                      ]}
-                      testID={`course-card-${course.id}`}
-                    >
-                      <Pressable
-                        accessibilityRole="button"
-                        accessibilityState={{
-                          disabled: isBusy,
-                          selected: isCurrent,
-                        }}
-                        disabled={isBusy}
-                        onPress={() => {
-                          void selectCourse(course.id, true);
-                        }}
-                        style={({ pressed }) => [
-                          styles.libraryMain,
-                          pressed && !isBusy && styles.buttonPressed,
-                        ]}
-                        testID={`course-library-item-${course.id}`}
-                      >
-                        <Text
-                          style={[
-                            styles.libraryIndex,
-                            isCurrent && styles.libraryIndexActive,
-                          ]}
-                        >
-                          {String(index + 1).padStart(2, "0")}
-                        </Text>
-                        <View style={styles.libraryItemBody}>
-                          <Text style={styles.libraryItemTitle}>
-                            {course.title}
-                          </Text>
-                          <Text style={styles.libraryItemMeta}>
-                            {course.episodeCount} 集 ·{" "}
-                            {course.plannableCount} 可排
-                            {course.activePlan
-                              ? ` · 计划至 ${course.activePlan.finishDate}`
-                              : " · 尚未排期"}
-                          </Text>
-                        </View>
-                        <Text
-                          style={
-                            isCurrent
-                              ? styles.libraryCurrentBadge
-                              : styles.libraryOpenBadge
-                          }
-                        >
-                          {isCurrent ? "当前" : "进入 ›"}
-                        </Text>
-                      </Pressable>
-                      <CourseActions
-                        backend={boot.workspace.session.backend}
-                        course={course}
-                        onChanged={handleWorkspaceChanged}
-                      />
-                    </View>
-                  );
-                })
-              )}
-            </View>
+            <CourseLibrary
+              backend={boot.workspace.session.backend}
+              courses={boot.workspace.courses}
+              currentId={boot.workspace.course?.id ?? null}
+              busy={isBusy}
+              onSelect={selectCourse}
+              onChanged={handleWorkspaceChanged}
+            />
 
             <HiddenCourses
               backend={boot.workspace.session.backend}
@@ -1319,6 +1265,12 @@ export default function App() {
                   {todayError ? (
                     <View style={styles.blockSpacer}>
                       <ErrorNotice error={todayError} />
+                      <ActionButton
+                        label="重新读取任务"
+                        onPress={todayTasks.retryRead}
+                        disabled={isBusy}
+                        testID="today-retry-read"
+                      />
                     </View>
                   ) : null}
 
@@ -1423,7 +1375,7 @@ export default function App() {
                               <View style={styles.flexButton}>
                                 <ActionButton
                                   disabled={isBusy}
-                                  label="跳过"
+                                  label="移到队尾"
                                   loading={deferBusy}
                                   loadingLabel="排队中…"
                                   onPress={() => {
@@ -1438,7 +1390,7 @@ export default function App() {
 
                           {task.status === "pending" ? (
                             <Text style={styles.deferHint}>
-                              跳过会把本集排到队尾，下一集补进今天。
+                              移到队尾后，按每天集数重新安排待办。
                             </Text>
                           ) : null}
 
@@ -1468,6 +1420,17 @@ export default function App() {
           </>
         )}
       </ScrollView>
+      {screen === "study" && todayTasks.undoLabel ? (
+        <View style={styles.undoRow} testID="completion-notice">
+          <Text style={styles.undoText} numberOfLines={2} accessibilityLiveRegion="polite">
+            {todayTasks.undoLabel}
+          </Text>
+          <Pressable accessibilityRole="button" onPress={todayTasks.confirmUndo}
+            disabled={isBusy} testID="completion-undo" hitSlop={8}>
+            <Text style={styles.undoLink}>撤销</Text>
+          </Pressable>
+        </View>
+      ) : null}
       {workspace ? (
         <View style={styles.bottomNav} testID="bottom-nav">
           <Pressable
@@ -1795,87 +1758,16 @@ const styles = StyleSheet.create({
     marginBottom: 16,
     textAlign: "center",
   },
-  libraryHeading: {
-    alignItems: "flex-start",
-    flexDirection: "row",
-    gap: 10,
-    justifyContent: "space-between",
-  },
-  libraryHeadingText: {
-    flex: 1,
-  },
-  libraryCountPill: {
-    backgroundColor: "#E7F1EC",
-    borderRadius: 20,
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-  },
-  libraryCountText: {
-    color: "#164E46",
-    fontFamily: monoFont,
-    fontSize: 11,
-    fontWeight: "700",
-  },
-  libraryItem: {
-    backgroundColor: "#FAF7EF",
-    borderColor: "#E1DACB",
-    borderRadius: 12,
-    borderWidth: 1,
-    marginTop: 10,
-    minHeight: 64,
-    overflow: "hidden",
-  },
-  libraryItemActive: {
-    backgroundColor: "#EEF5F2",
-    borderColor: "#9EBDB2",
-  },
-  libraryMain: {
+  undoRow: {
+    backgroundColor: "#164E46",
+    paddingHorizontal: 20,
+    minHeight: 54,
+    gap: 16,
     alignItems: "center",
     flexDirection: "row",
-    gap: 11,
-    minHeight: 64,
-    paddingHorizontal: 12,
-    paddingVertical: 11,
   },
-  libraryIndex: {
-    color: "#A2AAA6",
-    fontFamily: monoFont,
-    fontSize: 16,
-    fontWeight: "700",
-  },
-  libraryIndexActive: {
-    color: "#164E46",
-  },
-  libraryItemBody: {
-    flex: 1,
-  },
-  libraryItemTitle: {
-    color: "#17211E",
-    fontSize: 15,
-    fontWeight: "700",
-    lineHeight: 20,
-  },
-  libraryItemMeta: {
-    color: "#66706B",
-    fontSize: 11,
-    lineHeight: 16,
-    marginTop: 3,
-  },
-  libraryCurrentBadge: {
-    backgroundColor: "#164E46",
-    borderRadius: 20,
-    color: "#FFFDF8",
-    fontSize: 10,
-    fontWeight: "700",
-    overflow: "hidden",
-    paddingHorizontal: 8,
-    paddingVertical: 4,
-  },
-  libraryOpenBadge: {
-    color: "#7D8782",
-    fontSize: 11,
-    fontWeight: "600",
-  },
+  undoText: { flex: 1, color: "#FFFFFF", fontSize: 14 },
+  undoLink: { color: "#FFE6A5", fontWeight: "700", paddingVertical: 14 },
   card: {
     backgroundColor: "#FFFDF8",
     borderColor: "#DCD6C8",

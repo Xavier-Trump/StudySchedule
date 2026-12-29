@@ -4,6 +4,7 @@ import {
   waitFor,
 } from "@testing-library/react-native";
 import { useState } from "react";
+import { Alert, AppState } from "react-native";
 
 import type {
   BackendServices,
@@ -11,6 +12,7 @@ import type {
   DayView,
   SequenceGapDTO,
 } from "../../backend/src/index.ts";
+import type { UndoReceipt } from "../../backend/src/services/tasks.ts";
 import {
   useTodayTasks,
   type UseTodayTasksResult,
@@ -33,12 +35,17 @@ interface TodayBackendOptions {
   completeError?: Error;
   deferError?: Error;
   restoreError?: Error;
+  undoReceipt?: UndoReceipt;
+  undoError?: Error;
 }
 
 function todayBackend(options: TodayBackendOptions = {}) {
   const complete = jest.fn(async () => {
     if (options.completeError) throw options.completeError;
-    return makeTask("task-a", { status: "done" });
+    const completed = makeTask("task-a", { status: "done" });
+    return options.undoReceipt
+      ? { ...completed, undo: options.undoReceipt }
+      : completed;
   });
   const defer = jest.fn(async () => {
     if (options.deferError) throw options.deferError;
@@ -53,6 +60,9 @@ function todayBackend(options: TodayBackendOptions = {}) {
       return makeTask("task-gap");
     },
   );
+  const undoCompletion = jest.fn(async (_receipt: UndoReceipt) => {
+    if (options.undoError) throw options.undoError;
+  });
   const getDay = jest.fn(async (date: string) => {
     if (options.dayError) throw options.dayError;
     return options.day ?? makeDayView(date);
@@ -69,6 +79,7 @@ function todayBackend(options: TodayBackendOptions = {}) {
       defer,
       catchUpOverdue,
       restoreSequenceGap,
+      undoCompletion,
     },
     day: { get: getDay },
     courses: { get: getCourse, list: listCourses },
@@ -80,10 +91,45 @@ function todayBackend(options: TodayBackendOptions = {}) {
     defer,
     catchUpOverdue,
     restoreSequenceGap,
+    undoCompletion,
     getDay,
     getCourse,
     listCourses,
   };
+}
+
+afterEach(() => {
+  jest.useRealTimers();
+  jest.restoreAllMocks();
+});
+
+async function flushPromises() {
+  for (let index = 0; index < 12; index += 1) {
+    await Promise.resolve();
+  }
+}
+
+function makeUndoReceipt(
+  overrides: Partial<UndoReceipt> = {},
+): UndoReceipt {
+  return {
+    taskId: "task-a",
+    taskVersion: 2,
+    recordId: "wr_task_task-a",
+    recordVersion: 1,
+    date: TEST_TODAY,
+    ...overrides,
+  };
+}
+
+function mockConfirmAlert() {
+  return jest
+    .spyOn(Alert, "alert")
+    .mockImplementation((_title, _message, buttons) => {
+      buttons
+        ?.find((button) => button.style === "destructive")
+        ?.onPress?.();
+    });
 }
 
 interface HarnessOptions {
@@ -333,5 +379,353 @@ test("catchUpAndRefresh 使用后端 today 刷新，并暴露统一入口", asyn
   expect(returned).toEqual(catchUp);
   expect(resetPlanFlow).toHaveBeenCalledTimes(1);
   expect(result.current.tasks.workbenchRefreshToken).toBe(1);
+  expect(result.current.busyKey).toBeNull();
+});
+
+test("新完成显示 8 秒撤销入口，超时后自动关闭", async () => {
+  jest.useFakeTimers();
+  const receipt = makeUndoReceipt();
+  const { backend } = todayBackend({ undoReceipt: receipt });
+  const { result } = await renderHook(() => useHarness({ backend }));
+
+  await act(async () => {
+    await result.current.tasks.updateTask(
+      makeTask("task-a"),
+      "complete",
+    );
+  });
+
+  expect(result.current.tasks.undoLabel).toBe(
+    "《课程 A》第 1 集已完成",
+  );
+
+  await act(async () => {
+    jest.advanceTimersByTime(7999);
+  });
+  expect(result.current.tasks.undoLabel).toBe(
+    "《课程 A》第 1 集已完成",
+  );
+
+  await act(async () => {
+    jest.advanceTimersByTime(1);
+  });
+  expect(result.current.tasks.undoLabel).toBeNull();
+});
+
+test("仅最近一次新建完成可撤销，重复完成或下一次任务写入后关闭入口", async () => {
+  const receiptA = makeUndoReceipt();
+  const receiptB = makeUndoReceipt({
+    taskId: "task-b",
+    taskVersion: 3,
+    recordId: "wr_task_task-b",
+  });
+  const { backend, ...spies } = todayBackend();
+  spies.complete.mockResolvedValueOnce({
+    ...makeTask("task-a", { status: "done" }),
+    undo: receiptA,
+  });
+  spies.complete.mockResolvedValueOnce({
+    ...makeTask("task-b", {
+      status: "done",
+      courseTitle: "课程 B",
+      episodeIndex: 2,
+    }),
+    undo: receiptB,
+  });
+  const taskB = makeTask("task-b", {
+    courseTitle: "课程 B",
+    episodeIndex: 2,
+  });
+  const { result } = await renderHook(() => useHarness({ backend }));
+
+  await act(async () => {
+    await result.current.tasks.updateTask(
+      makeTask("task-a"),
+      "complete",
+    );
+  });
+  expect(result.current.tasks.undoLabel).toBe(
+    "《课程 A》第 1 集已完成",
+  );
+
+  await act(async () => {
+    await result.current.tasks.updateTask(
+      taskB,
+      "complete",
+    );
+  });
+  expect(result.current.tasks.undoLabel).toBe(
+    "《课程 B》第 2 集已完成",
+  );
+
+  spies.complete.mockResolvedValueOnce(
+    { ...taskB, status: "done" },
+  );
+  await act(async () => {
+    await result.current.tasks.updateTask(taskB, "complete");
+  });
+  expect(result.current.tasks.undoLabel).toBeNull();
+
+  spies.complete.mockResolvedValueOnce({
+    ...makeTask("task-a", { status: "done" }),
+    undo: receiptA,
+  });
+  await act(async () => {
+    await result.current.tasks.updateTask(
+      makeTask("task-a"),
+      "complete",
+    );
+  });
+  expect(result.current.tasks.undoLabel).toBe(
+    "《课程 A》第 1 集已完成",
+  );
+
+  await act(async () => {
+    await result.current.tasks.updateTask(
+      makeTask("task-c"),
+      "defer",
+    );
+  });
+  expect(result.current.tasks.undoLabel).toBeNull();
+  expect(spies.undoCompletion).not.toHaveBeenCalled();
+});
+
+test("确认框打开后不因倒计时消失；确认后按凭据撤销且不重复写入", async () => {
+  jest.useFakeTimers();
+  const receipt = makeUndoReceipt();
+  const { backend, ...spies } = todayBackend({
+    undoReceipt: receipt,
+  });
+  const { result } = await renderHook(() => useHarness({ backend }));
+
+  await act(async () => {
+    await result.current.tasks.updateTask(
+      makeTask("task-a"),
+      "complete",
+    );
+  });
+
+  const alert = jest
+    .spyOn(Alert, "alert")
+    .mockImplementation(() => undefined);
+  await act(async () => {
+    result.current.tasks.confirmUndo();
+  });
+
+  expect(alert).toHaveBeenCalledTimes(1);
+  expect(alert.mock.calls[0][1]).toContain("《课程 A》第 1 集");
+
+  await act(async () => {
+    jest.advanceTimersByTime(20000);
+    await flushPromises();
+  });
+  expect(result.current.tasks.undoLabel).toBe(
+    "《课程 A》第 1 集已完成",
+  );
+
+  const undoButton = alert.mock.calls[0][2]?.find(
+    (button) => button.style === "destructive",
+  );
+  expect(undoButton?.text).toBe("撤销");
+  await act(async () => {
+    undoButton?.onPress?.();
+    await flushPromises();
+  });
+
+  expect(spies.undoCompletion).toHaveBeenCalledTimes(1);
+  expect(spies.undoCompletion).toHaveBeenCalledWith(receipt);
+  expect(result.current.tasks.undoLabel).toBeNull();
+  expect(result.current.tasks.todayError).toBeNull();
+  expect(result.current.busyKey).toBeNull();
+  expect(spies.complete).toHaveBeenCalledTimes(1);
+  expect(spies.catchUpOverdue).toHaveBeenCalledTimes(1);
+  expect(spies.getDay).toHaveBeenCalledTimes(2);
+  expect(spies.getDay).toHaveBeenLastCalledWith(TEST_TODAY);
+  expect(spies.getCourse).toHaveBeenCalledTimes(2);
+  expect(spies.listCourses).toHaveBeenCalledTimes(2);
+  expect(result.current.tasks.workbenchRefreshToken).toBe(2);
+
+  await act(async () => {
+    undoButton?.onPress?.();
+    await flushPromises();
+  });
+  expect(spies.undoCompletion).toHaveBeenCalledTimes(1);
+});
+
+test("确认后凭据失效时关闭入口、提示失败并引导查看日历", async () => {
+  const receipt = makeUndoReceipt();
+  const { backend, ...spies } = todayBackend({
+    undoReceipt: receipt,
+    undoError: new Error("任务已被更新，请刷新后重试"),
+  });
+  const { result } = await renderHook(() => useHarness({ backend }));
+
+  await act(async () => {
+    await result.current.tasks.updateTask(
+      makeTask("task-a"),
+      "complete",
+    );
+  });
+  expect(result.current.tasks.undoLabel).not.toBeNull();
+
+  const alert = mockConfirmAlert();
+  await act(async () => {
+    result.current.tasks.confirmUndo();
+    await flushPromises();
+  });
+
+  expect(alert).toHaveBeenCalledTimes(1);
+  expect(spies.undoCompletion).toHaveBeenCalledWith(receipt);
+  expect(result.current.tasks.undoLabel).toBeNull();
+  expect(result.current.tasks.todayError?.message).toContain(
+    "无法撤销",
+  );
+  expect(result.current.tasks.todayError?.message).toContain(
+    "学习日历",
+  );
+  expect(spies.getDay).toHaveBeenCalledTimes(1);
+  expect(result.current.busyKey).toBeNull();
+});
+
+test("切换课程、跨日、退后台或手动关闭都会清除撤销入口", async () => {
+  const receipt = makeUndoReceipt();
+  const { backend } = todayBackend({ undoReceipt: receipt });
+  const { result } = await renderHook(() => useHarness({ backend }));
+  const appStateCalls = (AppState.addEventListener as jest.Mock).mock
+    .calls;
+  const changeHandler = [...appStateCalls]
+    .reverse()
+    .find(([event]) => event === "change")?.[1] as
+    | ((state: string) => void)
+    | undefined;
+  expect(changeHandler).toBeDefined();
+
+  async function completeAgain() {
+    await act(async () => {
+      await result.current.tasks.updateTask(
+        makeTask("task-a"),
+        "complete",
+      );
+    });
+    expect(result.current.tasks.undoLabel).not.toBeNull();
+  }
+
+  await completeAgain();
+  await act(async () => {
+    changeHandler?.("active");
+  });
+  expect(result.current.tasks.undoLabel).not.toBeNull();
+  await act(async () => {
+    changeHandler?.("background");
+  });
+  expect(result.current.tasks.undoLabel).toBeNull();
+
+  await completeAgain();
+  await act(async () => {
+    result.current.setWorkspace((current) => ({
+      ...current,
+      day: makeDayView("2026-12-03"),
+    }));
+  });
+  await waitFor(() => {
+    expect(result.current.tasks.undoLabel).toBeNull();
+  });
+
+  await completeAgain();
+  await act(async () => {
+    result.current.setWorkspace((current) => ({
+      ...current,
+      course: makeCourseDetail("course-b"),
+    }));
+  });
+  await waitFor(() => {
+    expect(result.current.tasks.undoLabel).toBeNull();
+  });
+
+  await completeAgain();
+  await act(async () => {
+    result.current.tasks.dismissUndo();
+  });
+  expect(result.current.tasks.undoLabel).toBeNull();
+});
+
+test("完成写入成功但读取失败时保留撤销入口，重试只读且不重复写入", async () => {
+  const receipt = makeUndoReceipt();
+  const { backend, ...spies } = todayBackend({
+    undoReceipt: receipt,
+  });
+  spies.getDay.mockRejectedValueOnce(new Error("day unavailable"));
+  const { result } = await renderHook(() => useHarness({ backend }));
+
+  await act(async () => {
+    await result.current.tasks.updateTask(
+      makeTask("task-a"),
+      "complete",
+    );
+  });
+
+  expect(result.current.tasks.todayError?.message).toContain(
+    "任务已保存，但刷新今日任务失败：day unavailable",
+  );
+  expect(result.current.tasks.undoLabel).toBe(
+    "《课程 A》第 1 集已完成",
+  );
+  expect(result.current.tasks.undoLabel).not.toBeNull();
+
+  await act(async () => {
+    await result.current.tasks.retryRead();
+  });
+
+  expect(spies.complete).toHaveBeenCalledTimes(1);
+  expect(spies.catchUpOverdue).toHaveBeenCalledTimes(1);
+  expect(spies.undoCompletion).not.toHaveBeenCalled();
+  expect(spies.getDay).toHaveBeenCalledTimes(2);
+  expect(spies.getDay).toHaveBeenLastCalledWith(TEST_TODAY);
+  expect(spies.getCourse).toHaveBeenCalledTimes(2);
+  expect(spies.listCourses).toHaveBeenCalledTimes(2);
+  expect(result.current.tasks.todayError).toBeNull();
+  expect(result.current.tasks.undoLabel).not.toBeNull();
+  expect(result.current.busyKey).toBeNull();
+  expect(result.current.tasks.workbenchRefreshToken).toBe(2);
+});
+
+test("撤销写入成功但刷新失败时提示已保存，并允许只读重试", async () => {
+  const receipt = makeUndoReceipt();
+  const { backend, ...spies } = todayBackend({
+    undoReceipt: receipt,
+  });
+  const { result } = await renderHook(() => useHarness({ backend }));
+
+  await act(async () => {
+    await result.current.tasks.updateTask(
+      makeTask("task-a"),
+      "complete",
+    );
+  });
+
+  spies.getDay.mockRejectedValueOnce(new Error("undo read failed"));
+  mockConfirmAlert();
+  await act(async () => {
+    result.current.tasks.confirmUndo();
+    await flushPromises();
+  });
+
+  expect(spies.undoCompletion).toHaveBeenCalledTimes(1);
+  expect(result.current.tasks.undoLabel).toBeNull();
+  expect(result.current.tasks.todayError?.message).toContain(
+    "撤销已保存，但刷新失败：刷新今日任务失败：undo read failed",
+  );
+
+  await act(async () => {
+    await result.current.tasks.retryRead();
+  });
+
+  expect(spies.complete).toHaveBeenCalledTimes(1);
+  expect(spies.catchUpOverdue).toHaveBeenCalledTimes(1);
+  expect(spies.undoCompletion).toHaveBeenCalledTimes(1);
+  expect(spies.getDay).toHaveBeenCalledTimes(3);
+  expect(spies.getCourse).toHaveBeenCalledTimes(3);
+  expect(spies.listCourses).toHaveBeenCalledTimes(3);
+  expect(result.current.tasks.todayError).toBeNull();
   expect(result.current.busyKey).toBeNull();
 });

@@ -1,3 +1,4 @@
+import { getCourseAliases } from "./preferences.ts";
 import type { SqliteDriver } from "../db/driver.ts";
 import { parseDateMs, shanghaiToday } from "../dates.ts";
 import { fail, isBackendError } from "../errors.ts";
@@ -18,6 +19,14 @@ import {
   loadTaskRowById,
   toTaskDTO,
 } from "./taskRows.ts";
+
+export type UndoReceipt = {
+  taskId: string;
+  taskVersion: number;
+  recordId: string;
+  recordVersion: number;
+  date: string;
+};
 
 interface ActivePlanRow {
   id: string;
@@ -619,6 +628,7 @@ export function catchUpOverdue(
     const today = shanghaiToday(nowDate);
     const timestamp = nowDate.toISOString();
     const plans = loadCatchUpPlans(driver, today);
+    const aliases = getCourseAliases(driver);
     const applyQueueAssignments = createQueueAssignmentApplier(driver);
 
     let affectedPlanCount = 0;
@@ -633,7 +643,7 @@ export function catchUpOverdue(
       if (duplicate) {
         skippedPlans.push({
           courseId: planRow.course_id,
-          courseTitle: planRow.course_title,
+          courseTitle: aliases.get(planRow.course_id) ?? planRow.course_title,
           planId: planRow.id,
           reason: "DUPLICATE_PENDING_EPISODE",
           details: {
@@ -669,7 +679,7 @@ export function catchUpOverdue(
         ) {
           skippedPlans.push({
             courseId: planRow.course_id,
-            courseTitle: planRow.course_title,
+            courseTitle: aliases.get(planRow.course_id) ?? planRow.course_title,
             planId: planRow.id,
             reason: "INVALID_PLAN_CONFIG",
             details: { message: error.message },
@@ -913,7 +923,7 @@ export function completeTask(
   taskId: string,
   expectedVersion: number,
   now: () => Date,
-): TaskDTO {
+): TaskDTO & { undo?: UndoReceipt } {
   validateExpectedVersion(expectedVersion);
   return driver.transaction(() => {
     const current = loadTaskRowById(driver, taskId);
@@ -959,6 +969,8 @@ export function completeTask(
       });
     }
 
+    const watchedOn = shanghaiToday(nowDate);
+    const recordId = `wr_task_${taskId}`;
     const watched = driver
       .prepare(
         `INSERT OR IGNORE INTO watch_records
@@ -967,11 +979,11 @@ export function completeTask(
          VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
       )
       .run(
-        `wr_task_${taskId}`,
+        recordId,
         current.course_id,
         current.episode_id,
         taskId,
-        shanghaiToday(nowDate),
+        watchedOn,
         Number(current.start_sec),
         Number(current.end_sec),
         "task",
@@ -986,7 +998,20 @@ export function completeTask(
       });
     }
 
-    return reloadTask(driver, taskId);
+    const completed = reloadTask(driver, taskId);
+    if (watched.changes !== 1) {
+      return completed;
+    }
+    return {
+      ...completed,
+      undo: {
+        taskId,
+        taskVersion: completed.version,
+        recordId,
+        recordVersion: 1,
+        date: watchedOn,
+      },
+    };
   });
 }
 

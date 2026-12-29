@@ -1,3 +1,4 @@
+import { getCourseAliases } from "./preferences.ts";
 import type { SqliteDriver, SqliteRunResult } from "../db/driver.ts";
 import {
   assertDate,
@@ -6,6 +7,7 @@ import {
   shanghaiToday,
 } from "../dates.ts";
 import { fail } from "../errors.ts";
+import type { UndoReceipt } from "./tasks.ts";
 
 export const MAX_HISTORY_DAYS = 62;
 export const MIN_HISTORY_WATCHED_ON = "2000-01-01";
@@ -80,6 +82,20 @@ interface TaskRow {
   status: string;
 }
 
+interface UndoTaskRow {
+  id: string;
+  course_id: string;
+  episode_id: string;
+  start_sec: number;
+  end_sec: number;
+  status: string;
+  skip_reason: string | null;
+  completed_at: string | null;
+  completed_by: "manual" | "position" | null;
+  completed_position_sec: number | null;
+  version: number;
+}
+
 interface WatchRecordRow {
   id: string;
   course_id: string;
@@ -93,6 +109,8 @@ interface WatchRecordRow {
   start_sec: number;
   end_sec: number;
   version: number;
+  created_at: string;
+  updated_at: string;
 }
 
 const ENTRY_SELECT = `
@@ -108,7 +126,9 @@ SELECT
   w.watched_on,
   w.start_sec,
   w.end_sec,
-  w.version
+  w.version,
+  w.created_at,
+  w.updated_at
 FROM watch_records w
 JOIN courses c ON c.id = w.course_id
 JOIN episodes e ON e.id = w.episode_id
@@ -123,17 +143,45 @@ function validateRecordId(recordId: unknown): asserts recordId is string {
   }
 }
 
-function validateExpectedVersion(expectedVersion: unknown): asserts expectedVersion is number {
+function validateExpectedVersion(
+  expectedVersion: unknown,
+  field = "expectedVersion",
+): asserts expectedVersion is number {
   if (
     typeof expectedVersion !== "number" ||
     !Number.isInteger(expectedVersion) ||
     expectedVersion < 1
   ) {
-    fail("VALIDATION_FAILED", "expectedVersion 必须是 >= 1 的整数", {
-      field: "expectedVersion",
+    fail("VALIDATION_FAILED", `${field} 必须是 >= 1 的整数`, {
+      field,
       value: expectedVersion,
     });
   }
+}
+
+function validateUndoReceipt(receipt: UndoReceipt): void {
+  if (typeof receipt !== "object" || receipt === null) {
+    fail("VALIDATION_FAILED", "撤销凭据无效", {
+      field: "receipt",
+      value: receipt,
+    });
+  }
+  if (typeof receipt.taskId !== "string" || receipt.taskId.trim() === "") {
+    fail("VALIDATION_FAILED", "taskId 必须是非空字符串", {
+      field: "taskId",
+      value: receipt.taskId,
+    });
+  }
+  validateRecordId(receipt.recordId);
+  validateExpectedVersion(receipt.taskVersion, "taskVersion");
+  validateExpectedVersion(receipt.recordVersion, "recordVersion");
+  if (typeof receipt.date !== "string") {
+    fail("VALIDATION_FAILED", "date 必须是 YYYY-MM-DD", {
+      field: "date",
+      value: receipt.date,
+    });
+  }
+  assertDate(receipt.date, "date");
 }
 
 function validateWatchedOn(watchedOn: string, nowDate: Date): string {
@@ -162,13 +210,13 @@ function validateWatchedOn(watchedOn: string, nowDate: Date): string {
   return watchedOn;
 }
 
-function toEntry(row: WatchRecordRow): HistoryEntryDTO {
+function toEntry(row: WatchRecordRow, aliases: ReadonlyMap<string, string>): HistoryEntryDTO {
   const startSec = Number(row.start_sec);
   const endSec = Number(row.end_sec);
   return {
     id: row.id,
     courseId: row.course_id,
-    courseTitle: row.course_title,
+    courseTitle: aliases.get(row.course_id) ?? row.course_title,
     episodeId: row.episode_id,
     episodeIndex: Number(row.episode_ordinal),
     episodeTitle: row.episode_title,
@@ -195,7 +243,7 @@ function loadEntry(
       reason: "HISTORY_NOT_FOUND",
     });
   }
-  return toEntry(row);
+  return toEntry(row, getCourseAliases(driver));
 }
 
 function loadEntryRow(
@@ -205,6 +253,33 @@ function loadEntryRow(
   return driver
     .prepare(`${ENTRY_SELECT} WHERE w.id = ?`)
     .get<WatchRecordRow>(recordId);
+}
+
+function loadEntryRowOrFail(
+  driver: SqliteDriver,
+  recordId: string,
+): WatchRecordRow {
+  const row = loadEntryRow(driver, recordId);
+  if (!row) {
+    fail("VALIDATION_FAILED", "历史记录不存在", {
+      recordId,
+      reason: "HISTORY_NOT_FOUND",
+    });
+  }
+  return row;
+}
+
+function assertCurrentRecordVersion(
+  current: WatchRecordRow,
+  expectedVersion: number,
+): void {
+  if (Number(current.version) !== expectedVersion) {
+    fail("VERSION_CONFLICT", "历史记录已被更新，请刷新后重试", {
+      recordId: current.id,
+      expectedVersion,
+      actualVersion: Number(current.version),
+    });
+  }
 }
 
 function bumpCourseVersion(
@@ -243,6 +318,154 @@ function ensureOneChange(
   if (result.changes !== 1) {
     fail("VERSION_CONFLICT", message, details);
   }
+}
+
+function removeRecordInTransaction(
+  driver: SqliteDriver,
+  recordId: string,
+  expectedVersion: number,
+  now: () => Date,
+): RemoveRecordResult {
+  const current = loadEntryRowOrFail(driver, recordId);
+  assertCurrentRecordVersion(current, expectedVersion);
+
+  const timestamp = now().toISOString();
+  const deleted = driver
+    .prepare(
+      `DELETE FROM watch_records
+       WHERE id = ? AND version = ?`,
+    )
+    .run(recordId, expectedVersion);
+  ensureOneChange(deleted, "历史记录已被更新，请刷新后重试", {
+    recordId,
+    expectedVersion,
+  });
+
+  let taskRestored = false;
+  if (current.task_id !== null) {
+    const task = driver
+      .prepare("SELECT id,status FROM tasks WHERE id = ?")
+      .get<TaskRow>(current.task_id);
+    if (task?.status === "done") {
+      const restored = driver
+        .prepare(
+          `UPDATE tasks
+           SET status = 'pending',
+               skip_reason = NULL,
+               completed_at = NULL,
+               completed_by = NULL,
+               completed_position_sec = NULL,
+               version = version + 1,
+               updated_at = ?
+           WHERE id = ? AND status = 'done'`,
+        )
+        .run(timestamp, current.task_id);
+      if (restored.changes !== 1) {
+        fail("VERSION_CONFLICT", "任务状态已变化，请刷新后重试", {
+          recordId,
+          taskId: current.task_id,
+        });
+      }
+      taskRestored = true;
+    }
+  }
+
+  bumpCourseVersion(driver, current.course_id, timestamp);
+  return { removed: true, taskRestored };
+}
+
+export function undoCompletion(
+  driver: SqliteDriver,
+  receipt: UndoReceipt,
+  now: () => Date,
+): void {
+  validateUndoReceipt(receipt);
+  const { taskId, taskVersion, recordId, recordVersion, date } = receipt;
+
+  driver.transaction(() => {
+    const nowDate = now();
+    const today = shanghaiToday(nowDate);
+    if (date !== today) {
+      fail("VERSION_CONFLICT", "撤销凭据已跨日失效，请到日历查看", {
+        reason: "UNDO_EXPIRED",
+        taskId,
+        recordId,
+        receiptDate: date,
+        today,
+      });
+    }
+
+    const task = driver
+      .prepare(
+        `SELECT
+           id,course_id,episode_id,start_sec,end_sec,status,skip_reason,
+           completed_at,completed_by,completed_position_sec,version
+         FROM tasks
+         WHERE id = ?`,
+      )
+      .get<UndoTaskRow>(taskId);
+    if (!task) {
+      fail("TASK_NOT_FOUND", "任务不存在", { taskId });
+    }
+    if (Number(task.version) !== taskVersion) {
+      fail("VERSION_CONFLICT", "任务已被更新，请刷新后重试", {
+        taskId,
+        expectedVersion: taskVersion,
+        actualVersion: Number(task.version),
+      });
+    }
+    if (task.status !== "done") {
+      fail("INVALID_TASK_STATE", "只有 done 任务可以撤销完成", {
+        taskId,
+        status: task.status,
+      });
+    }
+
+    const record = loadEntryRowOrFail(driver, recordId);
+    assertCurrentRecordVersion(record, recordVersion);
+
+    let completedOn: string;
+    try {
+      if (task.completed_at === null) {
+        throw new Error("missing completed_at");
+      }
+      completedOn = shanghaiToday(new Date(task.completed_at));
+    } catch {
+      fail("VERSION_CONFLICT", "撤销凭据与当前完成记录不匹配，请到日历查看", {
+        reason: "UNDO_COMPLETION_MISMATCH",
+        taskId,
+        recordId,
+      });
+    }
+
+    if (
+      record.source !== "task" ||
+      record.task_id !== taskId ||
+      record.course_id !== task.course_id ||
+      record.episode_id !== task.episode_id ||
+      Number(record.start_sec) !== Number(task.start_sec) ||
+      Number(record.end_sec) !== Number(task.end_sec) ||
+      record.watched_on !== date ||
+      completedOn !== date ||
+      record.created_at !== task.completed_at ||
+      task.skip_reason !== null ||
+      task.completed_by !== "manual" ||
+      task.completed_position_sec !== null
+    ) {
+      fail("VERSION_CONFLICT", "撤销凭据与当前完成记录不匹配，请到日历查看", {
+        reason: "UNDO_COMPLETION_MISMATCH",
+        taskId,
+        recordId,
+      });
+    }
+
+    removeRecordInTransaction(
+      driver,
+      recordId,
+      recordVersion,
+      () => nowDate,
+    );
+  });
 }
 
 export function createHistoryService(
@@ -286,10 +509,11 @@ export function createHistoryService(
       )
       .all<WatchRecordRow>(from, to);
 
+    const aliases = getCourseAliases(driver);
     const entriesByDate = new Map<string, HistoryEntryDTO[]>();
     for (const row of rows) {
       const entries = entriesByDate.get(row.watched_on) ?? [];
-      entries.push(toEntry(row));
+      entries.push(toEntry(row, aliases));
       entriesByDate.set(row.watched_on, entries);
     }
 
@@ -362,7 +586,7 @@ export function createHistoryService(
            LIMIT 1`,
         )
         .get<WatchRecordRow>(courseId, episodeId, durationSec);
-      if (existing) return toEntry(existing);
+      if (existing) return toEntry(existing, getCourseAliases(driver));
 
       const timestamp = nowDate.toISOString();
       sequence += 1;
@@ -448,66 +672,14 @@ export function createHistoryService(
   ): RemoveRecordResult {
     validateRecordId(recordId);
     validateExpectedVersion(expectedVersion);
-    return driver.transaction(() => {
-      const current = loadEntryRow(driver, recordId);
-      if (!current) {
-        fail("VALIDATION_FAILED", "历史记录不存在", {
-          recordId,
-          reason: "HISTORY_NOT_FOUND",
-        });
-      }
-      if (Number(current.version) !== expectedVersion) {
-        fail("VERSION_CONFLICT", "历史记录已被更新，请刷新后重试", {
-          recordId,
-          expectedVersion,
-          actualVersion: Number(current.version),
-        });
-      }
-
-      const timestamp = now().toISOString();
-      const deleted = driver
-        .prepare(
-          `DELETE FROM watch_records
-           WHERE id = ? AND version = ?`,
-        )
-        .run(recordId, expectedVersion);
-      ensureOneChange(deleted, "历史记录已被更新，请刷新后重试", {
+    return driver.transaction(() =>
+      removeRecordInTransaction(
+        driver,
         recordId,
         expectedVersion,
-      });
-
-      let taskRestored = false;
-      if (current.task_id !== null) {
-        const task = driver
-          .prepare("SELECT id,status FROM tasks WHERE id = ?")
-          .get<TaskRow>(current.task_id);
-        if (task?.status === "done") {
-          const restored = driver
-            .prepare(
-              `UPDATE tasks
-               SET status = 'pending',
-                   skip_reason = NULL,
-                   completed_at = NULL,
-                   completed_by = NULL,
-                   completed_position_sec = NULL,
-                   version = version + 1,
-                   updated_at = ?
-               WHERE id = ? AND status = 'done'`,
-            )
-            .run(timestamp, current.task_id);
-          if (restored.changes !== 1) {
-            fail("VERSION_CONFLICT", "任务状态已变化，请刷新后重试", {
-              recordId,
-              taskId: current.task_id,
-            });
-          }
-          taskRestored = true;
-        }
-      }
-
-      bumpCourseVersion(driver, current.course_id, timestamp);
-      return { removed: true, taskRestored };
-    });
+        now,
+      ),
+    );
   }
 
   return { get, addManual, updateDate, removeRecord };

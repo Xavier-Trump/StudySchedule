@@ -11,7 +11,9 @@ import { BackendError } from "../src/errors.ts";
 import {
   MAX_HISTORY_DAYS,
   createHistoryService,
+  undoCompletion,
 } from "../src/services/history.ts";
+import type { UndoReceipt } from "../src/services/tasks.ts";
 import {
   DATE,
   NEXT_DATE,
@@ -31,10 +33,17 @@ const HISTORY_TODAY = "2026-11-25";
 
 type TestDriver = ReturnType<typeof createTestDb>;
 
-function expectCode(fn: () => unknown, code: string): void {
+function expectCode(
+  fn: () => unknown,
+  code: string,
+  reason?: string,
+): void {
   assert.throws(fn, (error: unknown) => {
     assert.equal(error instanceof BackendError, true);
     assert.equal((error as BackendError).code, code);
+    if (reason !== undefined) {
+      assert.equal((error as BackendError).details.reason, reason);
+    }
     return true;
   });
 }
@@ -45,6 +54,24 @@ function watchCount(driver: TestDriver): number {
       .prepare("SELECT COUNT(*) AS count FROM watch_records")
       .get<{ count: number }>()?.count ?? 0,
   );
+}
+
+function undoWriteSnapshot(driver: TestDriver): {
+  tasks: Record<string, unknown>[];
+  watchRecords: Record<string, unknown>[];
+  courses: Record<string, unknown>[];
+} {
+  return {
+    tasks: driver
+      .prepare("SELECT * FROM tasks ORDER BY id")
+      .all<Record<string, unknown>>(),
+    watchRecords: driver
+      .prepare("SELECT * FROM watch_records ORDER BY id")
+      .all<Record<string, unknown>>(),
+    courses: driver
+      .prepare("SELECT * FROM courses ORDER BY id")
+      .all<Record<string, unknown>>(),
+  };
 }
 
 function seedCourseWithEpisodes(
@@ -60,6 +87,39 @@ function seedCourseWithEpisodes(
     });
   });
 }
+
+test("快捷撤销只接受本次完成，跨日、改期和再次完成后旧凭据不得删除新记录", () => {
+  const driver = createTestDb();
+  try {
+    seedCourseWithEpisodes(driver, [600]);
+    const backend = createBackend(driver, { now: () => NOW });
+    const applied = backend.plans.apply(backend.plans.preview(COURSE_ID).changeId);
+    const [task] = backend.day.get(DATE).tasks;
+    const first = backend.tasks.complete(task.id, task.version);
+    assert.ok(first.undo);
+    const receipt: UndoReceipt = first.undo;
+    const before = undoWriteSnapshot(driver);
+    expectCode(() => undoCompletion(driver, receipt, () => LATE_NOW), "VERSION_CONFLICT");
+    assert.deepEqual(undoWriteSnapshot(driver), before);
+    backend.tasks.undoCompletion(receipt);
+    const [restored] = backend.day.get(DATE).tasks;
+    assert.equal(restored.status, "pending");
+    assert.equal(restored.planId, applied.planId);
+    assert.equal(watchCount(driver), 0);
+    const second = backend.tasks.complete(restored.id, restored.version);
+    assert.ok(second.undo);
+    const again = undoWriteSnapshot(driver);
+    expectCode(() => backend.tasks.undoCompletion(receipt), "VERSION_CONFLICT");
+    assert.deepEqual(undoWriteSnapshot(driver), again);
+    const updated = second.undo;
+    backend.history.updateDate(updated.recordId, "2026-11-24", updated.recordVersion);
+    const changed = undoWriteSnapshot(driver);
+    expectCode(() => backend.tasks.undoCompletion(updated), "VERSION_CONFLICT");
+    assert.deepEqual(undoWriteSnapshot(driver), changed);
+  } finally {
+    driver.close();
+  }
+});
 
 test("schema v1 -> v2 升级 backfill 已完成任务且重复迁移幂等", () => {
   const driver = new NodeSqliteDriver();

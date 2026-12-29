@@ -6,6 +6,10 @@
 
 产品边界以 `product-decisions.md` v1.6 为准，排期语义以 `schedule-spec.md` v0.13 为准；本文件只定义边界。v1 客户端为 Expo（React Native）+ TypeScript，仅 Android；SQLite 使用 expo-sqlite，排期由共享 `planner-core` 实现；前端直接调用 TypeScript 后端服务，不通过本地 HTTP。iOS 不在本契约的交付范围。
 
+## v0.2.3 交付补充
+
+同进程 preferences 提供 setAlias(id, alias 或 null)、setOrder(ids)、select(id)、last()。课程摘要 title 为显示名，存在别名时 originalTitle 保留原名，sortIndex 表示持久顺序。tasks.complete 仅新写入时额外返回 undo，含任务与记录 ID、各自版本和上海日期。tasks.undoCompletion(undo) 同事务检查身份与版本并复用历史删除。
+
 ## 1. 通用约定
 
 ### 1.1 同进程返回值与目标 HTTP 响应
@@ -382,7 +386,7 @@ type GlobalDailyOverloadDetails = {
 2. 检查所有 `ordinal` 小于队首、且可排的 Episode（`available=1`、`duration_sec>0`、`excluded_from_plan=0`），按 `ordinal` 升序找第一个未解决集。
 3. 已解决条件：存在 `source="manual"` 且覆盖完整 `[0,duration)` 的 `watch_records`；或该集全部 `done`/`skipped` 的非 superseded 任务区间完整覆盖 `[0,duration)`。部分完成、task 记录或 `positionSec` 不算整集解决。
 4. 未解决集在当前 active plan 恰有一个 pending 任务时，`repair.kind="restore_task"` 并返回该 `taskId/taskVersion`；零个 pending 时返回 `replan/MISSING_TASK`；多个 pending 段时返回 `replan/MULTIPLE_PENDING_SEGMENTS`。
-5. 不可用、被排除、零时长的较早 Episode 不产生缺口。检测不自动移动任务、不自动应用重排，也不改变“跳过”=`defer` 到队尾的语义。
+5. 不可用、被排除、零时长的较早 Episode 不产生缺口。检测不自动移动任务、不自动应用重排，也不改变“移到队尾”=`defer` 到队尾的语义。
 
 ### 3.7 Apply 结果
 
@@ -1388,7 +1392,7 @@ v1 的 `PATCH /tasks/{id}` **不提供即时 `move` action**；“把任务移�
 - `defer` 在同一事务内为每个**日期实际变化**的 pending 任务追加一条 `task_events`：`type="defer"`、`id=evt_<taskId>_defer_<newVersion>`，payload 为 `{ courseId, planId, taskId, oldScheduledDate, newScheduledDate, action:"defer", targetDate }`。日期未变的任务不写事件；任意任务更新或事件写入失败时整次回滚。
 - `defer` 非幂等且单事务：成功后必须使用新版本；用旧 `expectedVersion` 重试返回 `VERSION_CONFLICT` 且零写入，用新版本再次调用是一次新的队列顺延。
 - `defer` 成功返回更新后的目标 `task`，`day` 为今天日摘要，`targetDay=null`；本次操作会改动整条 pending 队列和多个日期，响应不逐个返回所有受影响任务，前端必须重新读取今天及相关日期，不能只按 `task` 本地移动卡片。v1 的 `TaskService` 实际返回更新后的 `TaskDTO`，前端随后用 `GET /day` 刷新工作区；上文 `day/targetDay` 是逻辑聚合响应形状，不是要求服务端在全队列重铺后只返回一张卡片。
-- `defer` 与终态 `skip` 不同：`defer` 是 `pending -> pending`，不写 `skip_reason`、不计入跳过数，也不表示放弃；`skip` 是 `pending -> skipped`，不回到队列。当前手机端的“跳过”按钮映射 `defer`，终态 `skip` 仅作为未来显式放弃/阻塞任务处理保留。
+- `defer` 与终态 `skip` 不同：`defer` 是 `pending -> pending`，不写 `skip_reason`、不计入跳过数，也不表示放弃；`skip` 是 `pending -> skipped`，不回到队列。当前手机端的“移到队尾”按钮映射 `defer`，终态 `skip` 仅作为未来显式放弃/阻塞任务处理保留。
 - 移动的源日/目标日摘要、超集数与全局警告由 §4.8 的 `ScheduleApplyDTO`/`days[]`/`warnings[]` 表达，不由 `PATCH /tasks/{id}` 返回。
 - `daily_episodes` 的“不拆集”只约束 planner；用户显式移动单个 pending 段可形成跨天例外，系统不级联、不自动合并。拆集本身不触发 `DAILY_EPISODE_OVERLOAD`；只有目标日不同 `episodeId` 数量超过 `dailyEpisodes` 时才触发该警告。
 - `DAILY_OVERLOAD` / `DAILY_EPISODE_OVERLOAD` / `GLOBAL_DAILY_OVERLOAD` 的 details 与 §2.1 一致；`day.totals` 与 `/day/{date}` 的口径一致。
@@ -1628,7 +1632,7 @@ schedule 与 history 的细分拒绝条件通过 `VALIDATION_FAILED.details.reas
 - `changeId` 是进程内一次性预览 token；命中后先消费再做业务校验和事务。任何 apply 失败（包括 `VERSION_CONFLICT`、业务拒绝和事务回滚）都必须重新预览，不能按原参数重试同一 `changeId`。它与未来 HTTP `Idempotency-Key` 响应缓存分离；后者不能复用已消费 token。
 - 今日页只渲染日查询操作（逻辑契约 `GET /day/{date}`）的返回结果；不要自行按 active plan 拼接。
 - 今日区分别展示“待完成 N 集/个”（pending 计数）与“已完成 M 集/个”（`doneCount`）；`taskCount` 含历史完成记录，不得当作每日集数。
-- 当前手机端“跳过”按钮映射 `defer`（队列顺延），不是终态 `skip`；终态 `skip` 未接入当前手机端，不得在文案中把两者混为一谈。
+- 当前手机端“移到队尾”按钮映射 `defer`（队列顺延），不是终态 `skip`；终态 `skip` 未接入当前手机端，不得在文案中把两者混为一谈。
 - `CourseDetail.sequenceGap` 是显式修复提示，不是自动重排信号。`repair.kind="restore_task"` 时只能经原生二次确认调用 `backend.tasks.restoreSequenceGap(taskId, taskVersion)`，随后刷新课程与日程板，不修改 `dailyEpisodes`；`repair.kind="replan"` 时只允许跳转到既有“预览重新排期”流程，不得自动 apply。无缺口时不得显示顺序提示。
 - 目标重排契约要求用户选择 `positionPolicy`。当前 App 未接入播放位置策略，禁止默认把位置当作完成。
 - 加餐必须使用 `backend.schedule.previewExtra` → 用户确认 → `backend.schedule.apply`；移动必须由一次“移到这里”操作内部调用 `backend.schedule.previewMove` → `backend.schedule.apply`，不展示独立移动预览/确认层。二者都不得直接改本地任务日期，也不得调用已不在 v1 范围内的即时 `PATCH move`。

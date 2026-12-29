@@ -1,6 +1,6 @@
 # 产品需求待办与开发清单
 
-版本 v0.5 · 2026-12-30 · 基线 v0.2.2 · 下一开发版本 v0.2.3
+版本 v0.5 · 2026-12-30 · 基线 v0.2.2 · v0.2.3 已实现，真机验收待补
 
 [PRD](prd-v0.5.0.md) 定义每个编号的用户行为与验收条件。本清单记录实现顺序和依赖。已确认边界以[产品决策](product-decisions.md)为准。涉及数据模型、排期语义或接口变更时，先补决策和对应规约，再改代码。
 
@@ -8,16 +8,16 @@
 
 ### 第一批 · 可直接开始
 
-- [ ] **A1 移到队尾**。从 [App.tsx](../app/App.tsx) 的 `task-defer-button` 开始，同步按钮、辅助说明、无障碍名称和对接文档。保留原 testID 和 [useTodayTasks](../app/hooks/useTodayTasks.ts) 的 `updateTask(task, "defer")` 调用。补组件断言，覆盖仅剩一项、正常顺延和保存成功后读取失败。终态 `skipped` 文案单独检查。
-- [ ] **A2 本地搜索与筛选**。从课程页的 `workspace.courses` 生成显示列表，使用 [CourseSummaryDTO](../backend/src/types.ts) 的 `title`、`ownerName`、`activePlan` 和 `planStale`，保留原列表序号。A3 接入后把别名纳入匹配。覆盖中文、英文大小写、空作者、无结果、清除、隐藏后刷新与筛选后切课，验证搜索本身不触发网络请求或写库。
-- [ ] **A7 加载和失败恢复**。核对 [useWorkspace](../app/hooks/useWorkspace.ts) 的启动、切课与刷新顺序，以及 [useTodayTasks](../app/hooks/useTodayTasks.ts) 的部分成功反馈。旧请求晚到不得覆盖新选择。测试切课失败保留原课程、重试刷新不再完成或顺延第二次。
+- [x] **A1 移到队尾**。从 [App.tsx](../app/App.tsx) 的 `task-defer-button` 开始，同步按钮、辅助说明、无障碍名称和对接文档。保留原 testID 和 [useTodayTasks](../app/hooks/useTodayTasks.ts) 的 `updateTask(task, "defer")` 调用。补组件断言，覆盖仅剩一项、正常顺延和保存成功后读取失败。终态 `skipped` 文案单独检查。
+- [x] **A2 本地搜索与筛选**。从课程页的 `workspace.courses` 生成显示列表，使用 [CourseSummaryDTO](../backend/src/types.ts) 的 `title`、`ownerName`、`activePlan` 和 `planStale`，保留原列表序号。A3 接入后把别名纳入匹配。覆盖中文、英文大小写、空作者、无结果、清除、隐藏后刷新与筛选后切课，验证搜索本身不触发网络请求或写库。
+- [x] **A7 加载和失败恢复**。核对 [useWorkspace](../app/hooks/useWorkspace.ts) 的启动、切课与刷新顺序，以及 [useTodayTasks](../app/hooks/useTodayTasks.ts) 的部分成功反馈。旧请求晚到不得覆盖新选择。测试切课失败保留原课程、重试刷新不再完成或顺延第二次。
 
 建议首个变更只交付 A1，随后拆出 A2、A7。三项都涉及 `App.tsx`，同一时间只安排一人修改该文件。行为验收见 PRD 的 A1、A2、A7，测试入口见下文。
 
 ### 第二批 · 先确定写入边界
 
-- [ ] **A3–A5 课程偏好**。完成 R2 评审后，按“存储与旧库兼容 → 详情与列表读写 → 多页面显示 → 冷启动恢复”实施。检查 [schema](../backend/src/db/schema.ts)、[迁移](../backend/src/db/migrate.ts)、[课程服务](../backend/src/services/courses.ts)、[工作区](../app/hooks/useWorkspace.ts) 和 [课程分页](../app/components/CoursePager.tsx)。覆盖日历、统计、隐藏课程、任务与警告中的课程名称。验证偏好写入不改变排期或使计划过期。
-- [ ] **A6 快捷撤销**。完成 R3 评审后，先在 [任务服务](../backend/src/services/tasks.ts) 与 [历史服务](../backend/src/services/history.ts) 验证事务及并发，再接入今日任务 UI。覆盖超时、重复提交、改期后撤销、旧撤销入口遇到再次完成、跨日及后续刷新失败。验证只删除目标记录，其他任务日期保留。
+- [x] **A3–A5 课程偏好**。完成 R2 评审后，按“存储与旧库兼容 → 详情与列表读写 → 多页面显示 → 冷启动恢复”实施。检查 [schema](../backend/src/db/schema.ts)、[迁移](../backend/src/db/migrate.ts)、[课程服务](../backend/src/services/courses.ts)、[工作区](../app/hooks/useWorkspace.ts) 和 [课程分页](../app/components/CoursePager.tsx)。覆盖日历、统计、隐藏课程、任务与警告中的课程名称。验证偏好写入不改变排期或使计划过期。
+- [x] **A6 快捷撤销**。完成 R3 评审后，先在 [任务服务](../backend/src/services/tasks.ts) 与 [历史服务](../backend/src/services/history.ts) 验证事务及并发，再接入今日任务 UI。覆盖超时、重复提交、改期后撤销、旧撤销入口遇到再次完成、跨日及后续刷新失败。验证只删除目标记录，其他任务日期保留。
 
 ### 本地验证
 
@@ -54,9 +54,9 @@ npm --prefix backend test
 
 ## R3：撤销完成的身份与时效
 
-目前 `completeTask` 返回 `TaskDTO`，重复完成可能返回已有结果。`history.removeRecord` 要求记录 ID 和版本。一次删除后再完成可能复用同一记录 ID 和初始记录版本，必须同时校验任务版本。前端不能推算记录 ID 或按当天历史猜测。
+v0.2.2 的 `completeTask` 返回 `TaskDTO`，重复完成可能返回已有结果。`history.removeRecord` 要求记录 ID 和版本。一次删除后再完成可能复用同一记录 ID 和初始记录版本，必须同时校验任务版本。前端不能推算记录 ID 或按当天历史猜测。
 
-建议完成服务只为新写入返回可撤销凭据，由后端在事务内核对任务和记录，再复用 D7。另一方案是专用撤销动作，传任务 ID 和完成版本，需另行解决区分本次新增与幂等命中、历史改期的校验。先定同进程契约与时效，再实施 A6。保留 D7 的课程版本、过期提示与用户手动重排语义。
+v0.2.3 采用完成服务只为新写入返回可撤销凭据，由后端在事务内核对任务和记录，再复用 D7。另一方案是专用撤销动作，传任务 ID 和完成版本，需另行解决区分本次新增与幂等命中、历史改期的校验。先定同进程契约与时效，再实施 A6。保留 D7 的课程版本、过期提示与用户手动重排语义。
 
 ## R4：预测和进度比较
 

@@ -27,6 +27,12 @@ import {
   createPreviewTokenStore,
   PREVIEW_TOKEN_TTL_MS,
 } from "./previewTokenStore.ts";
+import {
+  appendCourseToOrder,
+  ensureCourseOrder,
+  getCourseAliases,
+  getCourseOrder,
+} from "./preferences.ts";
 import { getSequenceGap } from "./tasks.ts";
 
 interface CourseRow {
@@ -47,6 +53,11 @@ interface CourseRow {
 interface CountRow {
   episode_count: number;
   plannable_count: number;
+}
+
+interface CourseSummaryContext {
+  aliases: ReadonlyMap<string, string>;
+  sortIndexes: ReadonlyMap<string, number>;
 }
 
 interface ActivePlanRow {
@@ -279,14 +290,28 @@ function parseSafeStringArray(raw: string): string[] {
   }
 }
 
+function loadCourseSummaryContext(
+  driver: SqliteDriver,
+): CourseSummaryContext {
+  const order = getCourseOrder(driver);
+  return {
+    aliases: getCourseAliases(driver),
+    sortIndexes: new Map(
+      order.map((courseId, index) => [courseId, index]),
+    ),
+  };
+}
+
 function courseSummary(
   driver: SqliteDriver,
   row: CourseRow,
+  context: CourseSummaryContext,
 ): CourseSummaryDTO {
   const counts = loadCounts(driver, row.id);
-  return {
+  const alias = context.aliases.get(row.id);
+  const summary: CourseSummaryDTO = {
     id: row.id,
-    title: row.title,
+    title: alias ?? row.title,
     sourceType: row.source_type,
     sourceUrl: row.source_url,
     ownerName: row.owner_name,
@@ -296,7 +321,10 @@ function courseSummary(
     version: Number(row.version),
     planStale: Number(row.plan_stale) === 1,
     activePlan: loadActivePlan(driver, row.id),
+    sortIndex: context.sortIndexes.get(row.id) ?? 0,
   };
+  if (alias !== undefined) summary.originalTitle = row.title;
+  return summary;
 }
 
 function loadEpisodes(
@@ -333,14 +361,14 @@ export function getCourse(
   const row = loadCourseRow(driver, courseId);
   if (!row) return null;
   return {
-    ...courseSummary(driver, row),
+    ...courseSummary(driver, row, loadCourseSummaryContext(driver)),
     episodes: loadEpisodes(driver, courseId),
     sequenceGap: getSequenceGap(driver, courseId),
   };
 }
 
 export function listCourses(driver: SqliteDriver): CourseSummaryDTO[] {
-  return driver
+  const rows = driver
     .prepare(
       `SELECT
          id,title,source_type,source_id,source_url,cover_url,owner_name,
@@ -349,14 +377,20 @@ export function listCourses(driver: SqliteDriver): CourseSummaryDTO[] {
        WHERE deleted_at IS NULL
        ORDER BY updated_at DESC, id ASC`,
     )
-    .all<CourseRow>()
-    .map((row) => courseSummary(driver, row));
+    .all<CourseRow>();
+  const context = loadCourseSummaryContext(driver);
+  return rows
+    .map((row) => courseSummary(driver, row, context))
+    .sort(
+      (left, right) =>
+        (left.sortIndex ?? 0) - (right.sortIndex ?? 0),
+    );
 }
 
 export function listHiddenCourses(
   driver: SqliteDriver,
 ): HiddenCourseSummaryDTO[] {
-  return driver
+  const rows = driver
     .prepare(
       `SELECT
          id,title,source_type,source_id,source_url,cover_url,owner_name,
@@ -365,13 +399,15 @@ export function listHiddenCourses(
        WHERE deleted_at IS NOT NULL
        ORDER BY deleted_at DESC, id ASC`,
     )
-    .all<CourseRow>()
+    .all<CourseRow>();
+  const context = loadCourseSummaryContext(driver);
+  return rows
     .map((row) => {
       if (row.deleted_at === null) {
         fail("COURSE_NOT_FOUND", "隐藏课程数据不一致", { courseId: row.id });
       }
       return {
-        ...courseSummary(driver, row),
+        ...courseSummary(driver, row, context),
         hiddenAt: row.deleted_at,
       };
     });
@@ -413,6 +449,7 @@ function insertVideoCourse(
   metadata: NormalizedVideoMetadata,
   timestamp: string,
 ): CourseDetailDTO {
+  ensureCourseOrder(driver);
   driver
     .prepare(
       `INSERT INTO courses
@@ -462,6 +499,7 @@ function insertVideoCourse(
     );
   }
 
+  appendCourseToOrder(driver, courseId);
   const created = getCourse(driver, courseId);
   if (!created) {
     fail("COURSE_NOT_FOUND", "课程写入后无法读取", { courseId });

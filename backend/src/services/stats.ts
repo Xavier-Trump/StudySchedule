@@ -7,6 +7,7 @@ import {
   parseDateMs,
   shanghaiToday,
 } from "../dates.ts";
+import { getCourseAliases } from "./preferences.ts";
 
 export interface StatsCourseDTO {
   courseId: string;
@@ -161,6 +162,7 @@ export function getStats(
        WHERE deleted_at IS NULL`,
     )
     .all<CourseRow>();
+  const aliases = getCourseAliases(driver);
   const records = driver
     .prepare(
       `SELECT
@@ -229,7 +231,7 @@ export function getStats(
       monthDurationSec += durations.monthDurationSec;
       return {
         courseId: course.id,
-        title: course.title,
+        title: aliases.get(course.id) ?? course.title,
         ...durations,
         updatedAt: course.updated_at,
       };

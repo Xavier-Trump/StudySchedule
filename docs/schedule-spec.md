@@ -396,7 +396,7 @@ else:
 ### 6.3 完成、跳过、恢复
 
 - `complete`：`pending -> done`，`completed_at=now`，`completed_by` 为 `manual` 或 `position`，`completed_position_sec` 记录当时位置（按 `duration_sec` 截断）；`position_sec = max(position_sec, min(end_sec, duration_sec))`。
-- `skip`：`pending -> skipped`，记录 `skip_reason`（可空）；这是终态“决定不看该区间”，不进入后续重排。当前手机端的“跳过”按钮调用的是 §6.5 的 `defer`，不是本动作。
+- `skip`：`pending -> skipped`，记录 `skip_reason`（可空）；这是终态“决定不看该区间”，不进入后续重排。当前手机端的“移到队尾”按钮调用的是 §6.5 的 `defer`，不是本动作。
 - `reopen`（未来契约，当前 backend/UI 未实现）：`done/skipped -> pending`，位置不变；清除 `completed_at`、`completed_by`、`completed_position_sec`、`skip_reason`，并递增 `version`。
 - `superseded` 是终态，不能 reopen；被替代的内容只能通过新计划重新生成。
 - 历史任务的 reopen 是显式用户操作，不属于刷新/重排改写历史。它与“删除 task 历史记录”是独立契约，不互相前置：任务可能已因其他操作回到 pending，此时删除其历史仍成功，但返回 `taskRestored=false`。
@@ -491,10 +491,10 @@ else:
 
 | 动作 | 状态结果 | 是否回到队列 | 语义 | 当前手机端 |
 |---|---|---|---|---|
-| `defer` | `pending -> pending` | 是，排到队尾 | 今天先不看，下一集补进今天 | “跳过”按钮使用此动作 |
+| `defer` | `pending -> pending` | 是，排到队尾 | 今天先不看，下一集补进今天 | “移到队尾”按钮使用此动作 |
 | `skip` | `pending -> skipped` | 否，终态 | 决定不看该区间，记录可选原因 | 当前不提供；预留给未来显式放弃/阻塞任务流程 |
 
-终态 `skip` 仍保留在后端，但不得把当前手机端的“跳过”按钮映射为 `skip`；`defer` 也不写 `skip_reason`，不计入跳过数或完成数。
+终态 `skip` 仍保留在后端，但不得把当前手机端的“移到队尾”按钮映射为 `skip`；`defer` 也不写 `skip_reason`，不计入跳过数或完成数。
 
 ### 6.5.1 顺序缺口检测与显式继续（非自动重排）
 

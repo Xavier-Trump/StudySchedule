@@ -252,6 +252,7 @@ export interface ActivePlanSummaryDTO {
 export interface CourseSummaryDTO {
   id: string;
   title: string;
+  originalTitle?: string;
   sourceType: string;
   sourceUrl: string | null;
   ownerName: string | null;
@@ -261,6 +262,7 @@ export interface CourseSummaryDTO {
   version: number;
   planStale: boolean;
   activePlan: ActivePlanSummaryDTO | null;
+  sortIndex?: number;
 }
 
 export interface CourseEpisodeDTO {

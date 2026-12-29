@@ -6,6 +6,10 @@
 
 **当前实现状态**：App 0.2.2 已实现底部导航“学习 / 课程 / 日历 / 统计”、顶部课程分页（`01 / 02 / 03 / +`，与课程大卡同处 `courseDeck` 白卡）、一页只显示当前课程、独立课程库、单视频导入、公开收藏夹批量导入、课程刷新预览/应用、课程软隐藏与恢复、每天集数计划预览/apply、今日任务、历史月度日历/补记/改期/删除、补记课程下拉与补记单集目录选择、加餐预览/apply 与调整日期/移动（长按选中后点“移到这里”直接执行），以及基于本地观看记录的全部/分课程累计、本周、本月用时统计。手动填写课程信息、设置页、备份导入/导出仍未交付。收藏夹真实账号和真机交互仍需验收。
 
+## v0.2.3 交付补充
+
+课程库支持本地名称、排序和按标题、作者、别名查找。task-defer-button 展示“移到队尾”。首次完成后 completion-undo 可用 8 秒，确认后仅撤销本次记录；切课、离开学习页、后台与新任务操作关闭入口。
+
 ## 0. 五条硬约束
 
 1. **前端不做业务决策。** 不计算每日预算、不拆分视频区间、不推导完成状态、不把播放位置当完成，也不自行判定本地超载或全局超阈值。
@@ -106,7 +110,7 @@
 | 开始学习 | 任务为 pending/done 且有链接 | 无写接口 | 打开 `appScheme`，失败回退 `playUrl`；两者都为空时显示“无链接”，不阻断完成/顺延 |
 | 记录进度 | pending | `PATCH /tasks/{id}` + `progress` | 输入当前秒数；只更新续播位置，不自动完成；done/skipped 冻结，未来 `reopen` 未实现 |
 | 看完了 | pending | `PATCH /tasks/{id}` + `complete` | 可带 `positionSec`；完成后任务进入 done，计入完成记录 |
-| 跳过（队列顺延） | active `daily_episodes` 计划的 pending | `PATCH /tasks/{id}` + `defer` | 不带原因；把本集排到 pending 队尾，下一集补进今天，任务状态仍为 pending；不是终态放弃，不写 `skipReason`，不计入完成或跳过 |
+| 移到队尾（队列顺延） | active `daily_episodes` 计划的 pending | `PATCH /tasks/{id}` + `defer` | 不带原因；把本集排到 pending 队尾，下一集补进今天，任务状态仍为 pending；不是终态放弃，不写 `skipReason`，不计入完成或跳过 |
 | 从第 N 集继续 | `CourseDetail.sequenceGap.repair.kind="restore_task"` | `backend.tasks.restoreSequenceGap(taskId, taskVersion)` | 原生二次确认后只把该 pending 任务移到队首并重铺；随后刷新课程与日程板，不修改 `dailyEpisodes`，不调用 `defer` |
 | 调整日期 / 移动（Move） | active `daily_episodes` 的 pending | 长按选中后点目标日“移到这里”；前端内部 `backend.schedule.previewMove(taskId,targetDate)` → `backend.schedule.apply(preview.changeId, preview.courseVersion)` | 不展示移动预览或确认层，点按即直接执行；点按任务卡不移动，长按约 350ms 才选中，可取消选择；目标日桶可超基准，后续 pending 按基准重铺；存在可顺延逾期 pending 时内部 `previewMove` 返回 `CATCH_UP_REQUIRED`，前端自动 catch-up 一次后提示重新长按选中并选择新日期；不得调用即时 `PATCH move` |
 | 恢复（未来契约，当前 backend/UI 未实现） | done/skipped | `PATCH /tasks/{id}` + `reopen` | 未来恢复为 pending；当前修正“看完了”走删除 task 历史记录，且仅在任务仍 done 时恢复 |
@@ -116,9 +120,9 @@
 
 **记录进度后的提示**：如果响应带 `passedPendingTasks`，显示“你已看到 X，是否将对应任务标记完成？”并逐条提供“标记完成/暂不”，**不要批量自动完成**。
 
-**终态跳过**：后端仍保留 `skip`（`pending -> skipped`），表示“决定不看该区间”，进入终态且不再回到队列。当前手机端**不提供**终态跳过入口；“跳过”按钮固定映射 `defer`。不要因为按钮文案相同就把 `defer` 写成 `skip`，也不要在当前验收中要求终态跳过。
+**终态跳过**：后端仍保留 `skip`（`pending -> skipped`），表示“决定不看该区间”，进入终态且不再回到队列。当前手机端**不提供**终态跳过入口；“移到队尾”按钮固定映射 `defer`。不要因为按钮文案相同就把 `defer` 写成 `skip`，也不要在当前验收中要求终态跳过。
 
-**blocked 任务**：显示原因，并提供“看完了”（用户确认已在别处看过）动作；当前手机端“跳过”仍调用 `defer`，不是终态 `skip`。不要提供“强行开始”或“自动修复”按钮。修复集状态后通过重排重新接管。
+**blocked 任务**：显示原因，并提供“看完了”（用户确认已在别处看过）动作；当前手机端“移到队尾”仍调用 `defer`，不是终态 `skip`。不要提供“强行开始”或“自动修复”按钮。修复集状态后通过重排重新接管。
 
 **写操作后的页面更新**：`complete`/`defer` 后必须重新读取工作区和今日视图；`defer` 会重铺整条 pending 队列并改动多个日期，不能只按返回的 `task` 在本地移动一张卡片。加餐 apply 或移动内部 apply 成功后必须用 `ScheduleApplyDTO` 刷新整个日程工作台，再刷新工作区/今日卡；不要只改一张卡片或按 `changedTaskIds` 猜日期。
 
@@ -428,7 +432,7 @@ v1 不要放可用的“扫码登录”“退出登录”“检查登录状态�
 | 重排应用 | `backend.plans.apply(changeId)` / `POST /courses/{id}/reschedule/apply` |
 | 任务进度 | `PATCH /tasks/{id}` + `progress` |
 | 任务看完了（完成） | `PATCH /tasks/{id}` + `complete` |
-| 任务跳过（队列顺延） | `PATCH /tasks/{id}` + `defer` |
+| 移到队尾（队列顺延） | `PATCH /tasks/{id}` + `defer` |
 | 终态跳过（当前手机端不启用） | `PATCH /tasks/{id}` + `skip` |
 | 任务恢复（未来契约，当前未实现） | `PATCH /tasks/{id}` + `reopen` |
 | 统计（观看用时） | `backend.stats.get()`（逻辑目标 `GET /stats/summary`） |
@@ -611,7 +615,7 @@ ScheduleApply: kind, courseId, courseVersion, planId, targetDate, sourceDate,
 - [ ] 手动填写课程名、单集标题与时长创建课程。
 - [ ] 位置更新不会自动完成任务。
 - [ ] `splitDoneTasks`、`blockedTasks`、`positionIssues` 都有可见 UI。
-- [ ] 任务按钮语义正确：“看完了”调用 `complete`；“跳过”调用 `defer`（队列顺延），不调用终态 `skip`；当前手机端没有终态跳过入口。
+- [ ] 任务按钮语义正确：“看完了”调用 `complete`；“移到队尾”调用 `defer`（队列顺延），不调用终态 `skip`；当前手机端没有终态跳过入口。
 - [ ] `sequenceGap` 存在时，`restore_task` 按钮经原生确认后调用 `restoreSequenceGap`，不是 `defer`；成功刷新课程与工作台且不改 `dailyEpisodes`。`replan` 只进入现有预览，不自动 apply。
 - [ ] 任务动作后的课程刷新失败仍明确“任务已保存”，并单独提示课程刷新失败；`ScheduleWorkbench.refreshToken` 在顺序修复、complete/defer 刷新、`refreshToday`/catch-up 后递增，用于 activePlanId 不变时重载日期/状态。
 - [ ] 今日区分别显示“待完成 N 集/个”与“已完成 M 集/个”，不使用 `taskCount` 冒充每日集数；当天已完成记录仍可见。
